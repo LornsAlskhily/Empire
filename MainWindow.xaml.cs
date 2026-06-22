@@ -1651,7 +1651,39 @@ namespace EmpireGame
             if (!game.Map.IsValidPosition(tilePos))
                 return;
 
-            // Issue move order
+            // If destination has enemy units or is an unbreached enemy structure, fall through to
+            // MoveUnit so combat / siege logic handles it normally (no multi-turn waypoint).
+            Tile destTile = game.Map.GetTile(tilePos);
+            bool hasEnemyUnit = destTile.Units.Any(u => u.OwnerId != game.CurrentPlayer.PlayerId && !(u is Satellite));
+            bool isEnemyStructure = destTile.Structure != null
+                && (destTile.Structure is Base || destTile.Structure is City)
+                && destTile.Structure.OwnerId != game.CurrentPlayer.PlayerId
+                && destTile.Structure.Life > 0;
+
+            if (!hasEnemyUnit && !isEnemyStructure)
+            {
+                // Check if the destination is beyond this turn's movement allowance.
+                List<TilePosition> path = game.Map.FindPath(selectedUnit.Position, tilePos, selectedUnit);
+                if (path.Count > 1)
+                {
+                    double totalCost = 0;
+                    for (int i = 1; i < path.Count; i++)
+                        totalCost += game.Map.GetTile(path[i]).GetMovementCost(selectedUnit);
+
+                    if (totalCost > selectedUnit.MovementPoints)
+                    {
+                        // Set a multi-turn waypoint using the existing automation engine.
+                        game.AddAutomaticOrder(selectedUnit, tilePos, AutomaticOrderType.MoveTo);
+                        AddMessage($"📍 Waypoint set → ({tilePos.X},{tilePos.Y}). {selectedUnit.GetName()} will advance over multiple turns.", MessageType.Info);
+
+                        // Move as far as possible this turn immediately.
+                        _ = ProcessAutomaticOrdersWithVisuals();
+                        return;
+                    }
+                }
+            }
+
+            // Normal single-turn move (or combat / siege).
             MoveUnit(selectedUnit, tilePos);
         }
 
@@ -1728,6 +1760,19 @@ namespace EmpireGame
 
             UnitNameText.Text = $"{unit.GetName()} ({(unit.IsVeteran ? "Veteran" : "Regular")})";
             UnitStatsText.Text = $"Power: {unit.Power} | Toughness: {unit.Toughness}";
+
+            // Show active waypoint if one is queued for this unit
+            var waypointOrder = game.AutomaticOrdersQueue
+                .FirstOrDefault(o => o.OrderType == AutomaticOrderType.MoveTo && o.Unit.UnitId == unit.UnitId);
+            if (waypointOrder != null)
+            {
+                WaypointText.Text = $"📍 Waypoint → ({waypointOrder.Destination.X},{waypointOrder.Destination.Y})";
+                WaypointText.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                WaypointText.Visibility = Visibility.Collapsed;
+            }
 
             // Set unit icon and player color border
             UpdateUnitIcon(unit);

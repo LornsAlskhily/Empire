@@ -3,7 +3,8 @@
     None,
     ReturnToBase,
     Patrol,
-    BombingRun
+    BombingRun,
+    MoveTo
 }
 
 public class AutomaticOrder

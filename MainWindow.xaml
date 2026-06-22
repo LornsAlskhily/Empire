@@ -201,7 +201,8 @@
                     <StackPanel>
                         <!-- Unit Name -->
                         <TextBlock x:Name="UnitNameText" Text="Unit Name" FontSize="18" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" Margin="0,0,0,5"/>
-                        <TextBlock x:Name="UnitStatsText" Text="Stats" Foreground="LightGray" HorizontalAlignment="Center" Margin="0,0,0,10"/>
+                        <TextBlock x:Name="UnitStatsText" Text="Stats" Foreground="LightGray" HorizontalAlignment="Center" Margin="0,0,0,5"/>
+                        <TextBlock x:Name="WaypointText" Visibility="Collapsed" Foreground="Cyan" HorizontalAlignment="Center" Margin="0,0,0,5" FontSize="12"/>
 
                         <!-- Circular Action Control Container -->
                         <Canvas x:Name="CircularControlCanvas" Width="200" Height="200" HorizontalAlignment="Center" Margin="0,10,0,10">
