@@ -39,11 +39,14 @@ namespace EmpireGame
             Color.FromRgb(255, 180, 200)     // Player 7 - Pink
         };
 
-        public CombatWindow(CombatResult result, List<Player> players)
+        public CombatWindow(CombatResult result, List<Player> players, bool allowRetreat = true)
         {
             InitializeComponent();
             combatResult = result;
             this.players = players;
+            // Replays of already-resolved combats (AI attacks) must not offer retreat —
+            // the model state was finalized when the combat actually happened.
+            allowEscape = allowRetreat;
             AttackerRetreated = false;
 
             // Reset units to their initial life values for display
@@ -209,6 +212,11 @@ namespace EmpireGame
         {
             foreach (CombatRound round in combatResult.Rounds)
             {
+                // A retreat ends the fight — the remaining precomputed rounds never
+                // happen, so their damage must not be applied.
+                if (AttackerRetreated)
+                    break;
+
                 if (skipAnimation)
                 {
                     // Apply all remaining rounds instantly
@@ -267,6 +275,25 @@ namespace EmpireGame
                 // Check if combat is over
                 if (combatResult.Attacker.Life <= 0 || combatResult.Defender.Life <= 0)
                     break;
+            }
+
+            // A retreat only stands if it ended the fight with both sides alive — if
+            // the round in progress killed either side, the normal outcome applies.
+            if (AttackerRetreated)
+            {
+                if (combatResult.Attacker.Life <= 0 ||
+                    (combatResult.Defender != null && combatResult.Defender.Life <= 0))
+                {
+                    AttackerRetreated = false;
+                }
+                else
+                {
+                    // The fight was cut short, so the precomputed full-fight verdict
+                    // no longer applies — callers must not delete a living defender
+                    // or a living attacker based on it.
+                    combatResult.AttackerWon = false;
+                    combatResult.DefenderWon = false;
+                }
             }
 
             // Show final result
@@ -365,7 +392,7 @@ namespace EmpireGame
         }
         private void RetreatButton_Click(object sender, RoutedEventArgs e)
         {
-            if (currentRoundIndex > 0 && combatResult.Attacker.Life > 0)
+            if (allowEscape && currentRoundIndex > 0 && combatResult.Attacker.Life > 0)
             {
                 // Retreat
                 AttackerRetreated = true;
@@ -386,7 +413,7 @@ namespace EmpireGame
             {
                 skipAnimation = true;
             }
-            else if (e.Key == Key.Escape && !combatComplete && currentRoundIndex > 0 && combatResult.Attacker.Life > 0)
+            else if (e.Key == Key.Escape && allowEscape && !combatComplete && currentRoundIndex > 0 && combatResult.Attacker.Life > 0)
             {
                 // Retreat with ESC key
                 AttackerRetreated = true;

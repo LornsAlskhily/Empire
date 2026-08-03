@@ -203,8 +203,17 @@ namespace EmpireGame
             {
                 AIPersonality personality = null;
 
-                if (i < aiPersonalityComboBoxes.Count &&
-                    aiPersonalityComboBoxes[i].SelectedItem is AIPersonality selected)
+                // The combo items are ComboBoxItems carrying the personality in Tag —
+                // SelectedItem is never an AIPersonality directly, so unwrap it.
+                AIPersonality selected = null;
+                if (i < aiPersonalityComboBoxes.Count)
+                {
+                    var selectedItem = aiPersonalityComboBoxes[i].SelectedItem;
+                    selected = selectedItem as AIPersonality
+                               ?? (selectedItem as ComboBoxItem)?.Tag as AIPersonality;
+                }
+
+                if (selected != null)
                 {
                     if (!usedNames.Contains(selected.Name))
                     {

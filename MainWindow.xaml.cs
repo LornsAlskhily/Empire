@@ -2926,14 +2926,28 @@ namespace EmpireGame
             AddUnit("Bomber", typeof(Bomber));
             AddUnit("Tanker", typeof(Tanker));
 
-            // Add Orbiting Satellites - one entry for each orbit type that player hasn't deployed yet
-            if (!player.DeployedOrbitTypes.Contains(OrbitType.Horizontal))
+            // Add Orbiting Satellites - one entry for each orbit type that player hasn't
+            // deployed yet. DeployedOrbitTypes is only registered at production completion,
+            // so also check queued orders — otherwise the same orbit can be paid for twice.
+            bool OrbitTakenOrQueued(OrbitType orbit)
+            {
+                if (player.DeployedOrbitTypes.Contains(orbit)) return true;
+                foreach (var s in player.Structures)
+                {
+                    var queue = (s as Base)?.ProductionQueue ?? (s as City)?.ProductionQueue;
+                    if (queue != null && queue.OfType<SatelliteProductionOrder>().Any(o => o.OrbitType == orbit))
+                        return true;
+                }
+                return false;
+            }
+
+            if (!OrbitTakenOrQueued(OrbitType.Horizontal))
                 AddSatelliteUnit("Orbit Sat (Horizontal)", typeof(OrbitingSatellite), OrbitType.Horizontal);
-            if (!player.DeployedOrbitTypes.Contains(OrbitType.Vertical))
+            if (!OrbitTakenOrQueued(OrbitType.Vertical))
                 AddSatelliteUnit("Orbit Sat (Vertical)", typeof(OrbitingSatellite), OrbitType.Vertical);
-            if (!player.DeployedOrbitTypes.Contains(OrbitType.RightDiagonal))
+            if (!OrbitTakenOrQueued(OrbitType.RightDiagonal))
                 AddSatelliteUnit("Orbit Sat (Right Diag)", typeof(OrbitingSatellite), OrbitType.RightDiagonal);
-            if (!player.DeployedOrbitTypes.Contains(OrbitType.LeftDiagonal))
+            if (!OrbitTakenOrQueued(OrbitType.LeftDiagonal))
                 AddSatelliteUnit("Orbit Sat (Left Diag)", typeof(OrbitingSatellite), OrbitType.LeftDiagonal);
 
             // Add Geosynchronous Satellite (no restrictions)
@@ -3220,20 +3234,31 @@ namespace EmpireGame
                 return;
             }
 
-            // Check if destination has an enemy unit
-            Unit? enemyUnit = destinationTile.Units.FirstOrDefault(u => u.OwnerId != game.CurrentPlayer.PlayerId);
+            // Check if destination has an enemy unit (satellites are not melee targets —
+            // they orbit above the battlefield and are only vulnerable to ASATs)
+            Unit? enemyUnit = destinationTile.Units.FirstOrDefault(u => u.OwnerId != game.CurrentPlayer.PlayerId && !(u is Satellite));
 
             double movementCost = 0;
 
             if (enemyUnit != null)
             {
-                // Check if artillery has already attacked this turn
+                // Chebyshev distance — adjacency is 8-directional everywhere in the game
+                int attackDistance = Math.Max(Math.Abs(unit.Position.X - destination.X),
+                                              Math.Abs(unit.Position.Y - destination.Y));
+
                 if (unit is Artillery artilleryUnit)
                 {
-                    int attackDistance = Math.Abs(unit.Position.X - destination.X) +
-                                         Math.Abs(unit.Position.Y - destination.Y);
                     if (attackDistance > 1)
                     {
+                        // Range cap uses the same Manhattan metric as the on-map range circle
+                        int manhattanDistance = Math.Abs(unit.Position.X - destination.X) +
+                                                Math.Abs(unit.Position.Y - destination.Y);
+                        if (manhattanDistance > artilleryUnit.AttackRange)
+                        {
+                            AddMessage($"Target out of range! Artillery can fire up to {artilleryUnit.AttackRange} tiles.", MessageType.Warning);
+                            return;
+                        }
+
                         // Ranged attack: requires full movement points (unit hasn't moved)
                         if (unit.MovementPoints < unit.MaxMovementPoints)
                         {
@@ -3247,9 +3272,15 @@ namespace EmpireGame
                         return;
                     }
                 }
+                else if (attackDistance > 1)
+                {
+                    // Only artillery attacks at range — everyone else must be adjacent
+                    AddMessage("Must be adjacent to an enemy to attack it!", MessageType.Warning);
+                    return;
+                }
 
-                // Check if unit has enough movement points to attack (non-artillery or melee)
-                if (unit is not Artillery || Math.Abs(unit.Position.X - destination.X) + Math.Abs(unit.Position.Y - destination.Y) <= 1)
+                // Check if unit has enough movement points to attack (melee)
+                if (attackDistance <= 1)
                 {
                     movementCost = destinationTile.GetMovementCost(unit);
                     if (unit.MovementPoints < movementCost)
@@ -3276,9 +3307,7 @@ namespace EmpireGame
                 if (unit is Artillery artilleryAttacker)
                 {
                     artilleryAttacker.HasAttackedThisTurn = true;
-                    int atkDist = Math.Abs(originalPosition.X - destination.X) +
-                                  Math.Abs(originalPosition.Y - destination.Y);
-                    if (atkDist > 1)
+                    if (attackDistance > 1)
                         artilleryAttacker.MovementPoints = 0;
                 }
 
@@ -3326,9 +3355,7 @@ namespace EmpireGame
                 }
                 else if (combatResult.AttackerWon)
                 {
-                    // Check if this was an artillery ranged attack - if so, attacker stays in place
-                    int attackDistance = Math.Abs(originalPosition.X - destination.X) +
-                                         Math.Abs(originalPosition.Y - destination.Y);
+                    // Artillery ranged attacks don't advance — attacker stays in place
                     bool wasArtilleryRangedAttack = unit is Artillery && attackDistance > 1;
 
                     // Remove dead defender
@@ -3417,6 +3444,15 @@ namespace EmpireGame
                             city.Airport.Remove(defeatedAirUnit);
                         }
                     }
+                }
+                else if (unit.Life > 0 && enemyUnit.Life > 0)
+                {
+                    // Neither side destroyed — a ranged artillery volley the defender survived
+                    SelectUnit(unit);
+                    string survivorName = enemyUnit.GetName().ToLower();
+                    if (enemyUnit.IsVeteran)
+                        survivorName = "veteran " + survivorName;
+                    AddMessage($"💥 Barrage hit {survivorName} — {enemyUnit.Life}/{enemyUnit.MaxLife} HP remaining.", MessageType.Combat);
                 }
                 // Update vision and refresh map
                 game.CurrentPlayer.UpdateVision(game.Map);
@@ -3849,7 +3885,8 @@ namespace EmpireGame
                 return;
             }
 
-            if (path.Count > effectiveRange)
+            // Path includes the start tile, so the number of steps is Count - 1
+            if (path.Count - 1 > effectiveRange)
             {
                 BombTargetText.Text = $"({targetPos.X},{targetPos.Y}) — OUT OF RANGE";
                 StartBombingRunButton.IsEnabled = false;
@@ -4058,26 +4095,30 @@ namespace EmpireGame
 
             var order = new AutomaticOrder(bomberForMission, targetPos, AutomaticOrderType.BombingRun);
 
-            // Add selected escorts and pull them off the map (Option B)
-            foreach (int idx in AvailableEscortsList.SelectedItems
-                         .Cast<object>()
-                         .Select(i => AvailableEscortsList.Items.IndexOf(i)))
+            // Add selected escorts and pull them off the map (Option B).
+            // Iterate by container index — Items.IndexOf on display strings returns the
+            // first match, so two identically-labeled fighters would select the same
+            // unit twice and never dispatch the other.
+            for (int idx = 0; idx < AvailableEscortsList.Items.Count && idx < _availableEscortUnits.Count; idx++)
             {
-                if (idx >= 0 && idx < _availableEscortUnits.Count)
+                var container = AvailableEscortsList.ItemContainerGenerator.ContainerFromIndex(idx) as ListBoxItem;
+                if (container?.IsSelected != true) continue;
+
+                var escort = _availableEscortUnits[idx] as AirUnit;
+                if (escort == null) continue;
+                order.Escorts.Add(escort);
+                // Remove from map tile — a hangar-based escort sits at (-1,-1),
+                // where GetTile returns null, so guard before dereferencing
+                game.Map.GetTile(escort.Position)?.Units.Remove(escort);
+                // Also remove from any airport hangar it's sitting in, and mark it
+                // airborne so fuel burn applies during the mission
+                if (escort.HomeBaseId != -1)
                 {
-                    var escort = _availableEscortUnits[idx] as AirUnit;
-                    if (escort == null) continue;
-                    order.Escorts.Add(escort);
-                    // Remove from map tile (covers both on-map and just-launched cases)
-                    game.Map.GetTile(escort.Position).Units.Remove(escort);
-                    // Also remove from any airport hangar it's sitting in
-                    if (escort.HomeBaseId != -1)
-                    {
-                        var homeStruct = game.CurrentPlayer.Structures
-                            .FirstOrDefault(s => s.StructureId == escort.HomeBaseId);
-                        if (homeStruct is Base hb) hb.Airport.Remove(escort);
-                        else if (homeStruct is City hc) hc.Airport.Remove(escort);
-                    }
+                    var homeStruct = game.CurrentPlayer.Structures
+                        .FirstOrDefault(s => s.StructureId == escort.HomeBaseId);
+                    if (homeStruct is Base hb) hb.Airport.Remove(escort);
+                    else if (homeStruct is City hc) hc.Airport.Remove(escort);
+                    escort.HomeBaseId = -1;
                 }
             }
 
@@ -4089,7 +4130,7 @@ namespace EmpireGame
                 if (tanker != null)
                 {
                     order.TankerUnit = tanker;
-                    game.Map.GetTile(tanker.Position).Units.Remove(tanker);
+                    game.Map.GetTile(tanker.Position)?.Units.Remove(tanker);
                 }
             }
 
@@ -4301,7 +4342,7 @@ namespace EmpireGame
                 CombatResult pendingCombat = game.PendingCombatReplays.Dequeue();
                 if (pendingCombat.Defender == null) continue; // structure-only hit, no unit to animate
                 RenderMap();
-                CombatWindow combatWindow = new CombatWindow(pendingCombat, game.Players);
+                CombatWindow combatWindow = new CombatWindow(pendingCombat, game.Players, allowRetreat: false);
                 combatWindow.Owner = this;
                 combatWindow.ShowDialog();
             }
@@ -5353,9 +5394,17 @@ namespace EmpireGame
         private void CheckForGameOver()
         {
             Player? humanPlayer = game.Players.FirstOrDefault(p => !p.IsAI);
-            if (humanPlayer != null && game.IsPlayerEliminated(humanPlayer))
+            if (humanPlayer == null)
+                return;
+
+            if (game.IsPlayerEliminated(humanPlayer))
             {
                 ShowGameOver(false);
+            }
+            else if (game.Players.Where(p => p.IsAI).All(p => game.IsPlayerEliminated(p)))
+            {
+                // Every AI opponent is eliminated — the human wins
+                ShowGameOver(true);
             }
         }
 

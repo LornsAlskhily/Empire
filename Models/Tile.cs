@@ -97,6 +97,10 @@ public class Tile
         
         if (unit is LandUnit)
         {
+            // Bridges make water crossable for land units
+            if (HasBridge)
+                return true;
+
             return Terrain != TerrainType.Ocean && Terrain != TerrainType.CoastalWater;
         }
         else if (unit is SeaUnit)

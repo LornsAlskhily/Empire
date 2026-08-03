@@ -122,9 +122,7 @@ namespace EmpireGame
             var dest = _destinations[DestinationList.SelectedIndex];
 
             // Check if any selected air units are going to a full airport
-            var selectedUnits = UnitsList.SelectedItems.Cast<object>()
-                .Select(i => _units[UnitsList.Items.IndexOf(i)])
-                .ToList();
+            var selectedUnits = GetSelectedUnits();
 
             bool hasAir = selectedUnits.Any(u => u is AirUnit);
             int airSlots = dest is Base db ? Base.MAX_AIRPORT_CAPACITY - db.Airport.Count
@@ -159,9 +157,7 @@ namespace EmpireGame
             if (destIdx < 0 || destIdx >= _destinations.Count) return;
             var dest = _destinations[destIdx];
 
-            var selected = UnitsList.SelectedItems.Cast<object>()
-                .Select(i => _units[UnitsList.Items.IndexOf(i)])
-                .ToList();
+            var selected = GetSelectedUnits();
 
             int dist = Math.Abs(dest.Position.X - _source.Position.X)
                      + Math.Abs(dest.Position.Y - _source.Position.Y);
@@ -182,6 +178,21 @@ namespace EmpireGame
         // Exposed so the caller can include it in the log message
         public int TransitTurns => _turnsToArrive;
         private int _turnsToArrive;
+
+        // Map selection back to units by row index. Items.IndexOf on the display
+        // string returns the first match, so two identically-labeled units would
+        // resolve to the same unit twice.
+        private List<Unit> GetSelectedUnits()
+        {
+            var selected = new List<Unit>();
+            for (int i = 0; i < UnitsList.Items.Count && i < _units.Count; i++)
+            {
+                var container = UnitsList.ItemContainerGenerator.ContainerFromIndex(i) as ListBoxItem;
+                if (container?.IsSelected == true)
+                    selected.Add(_units[i]);
+            }
+            return selected;
+        }
 
         private void RemoveFromSource(Unit unit)
         {

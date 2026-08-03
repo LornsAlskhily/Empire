@@ -49,19 +49,11 @@ namespace EmpireGame
             if (aiPlayer.Personality != null) playstyle = aiPlayer.Personality.Playstyle;
 
             HandleProduction(aiPlayer);
+            HandleMining(aiPlayer);
             HandleUnits(aiPlayer);
             HandleSappers(aiPlayer);
-            game.CheckForEliminatedPlayers();
-        }
-
-        public void ExecuteAITurn(Player aiPlayer)
-        {
-            if (aiPlayer.Personality != null) playstyle = aiPlayer.Personality.Playstyle;
-
-            HandleProduction(aiPlayer);
-            HandleUnits(aiPlayer);
-            HandleMining(aiPlayer);
             HandleCivicUpgrades(aiPlayer);
+            game.CheckForEliminatedPlayers();
         }
 
         // ═══════════════════════════════════════════════════════════════════════════
@@ -200,6 +192,17 @@ namespace EmpireGame
 
         private bool CanEnqueueOrder(UnitProductionOrder order, Structure s, Player ai)
         {
+            // Respect the same capacity/shipyard rules the player build menu enforces —
+            // otherwise the AI queues ships at bases without shipyards and overruns
+            // storage, and the overflow unit is destroyed after being paid for.
+            bool capacityOk = s switch
+            {
+                Base b => b.CanBuildUnit(order.UnitType),
+                City c => c.CanBuildUnit(order.UnitType),
+                _ => false
+            };
+            if (!capacityOk) return false;
+
             int popCost = UnitProductionOrder.PopulationCost(order.UnitType);
             if (popCost > 0 && s.Population - popCost < 1) return false;
             return true;
@@ -224,7 +227,10 @@ namespace EmpireGame
 
         private UnitProductionOrder DecideWhatToBuild(Structure structure, Player aiPlayer)
         {
-            bool canProduceNaval = structure is Base b && b.CanProduceNaval;
+            // Naval production needs an actual shipyard, not just a coastal location —
+            // CanBuildUnit enforces HasShipyard, so proposing without it would only
+            // generate orders that CanEnqueueOrder rejects.
+            bool canProduceNaval = structure is Base b && b.CanProduceNaval && b.HasShipyard;
 
             bool CanAfford(Type t) => UnitProductionOrder.GetCost(t).All(kv => aiPlayer.GetResource(kv.Key) >= kv.Value);
 
@@ -354,6 +360,9 @@ namespace EmpireGame
         // ═══════════════════════════════════════════════════════════════════════════
         private void HandleUnits(Player aiPlayer)
         {
+            // Field stored units first so production actually reaches the battlefield
+            DeployStoredUnits(aiPlayer);
+
             var weights = GetStrategyWeights();
             var units   = aiPlayer.Units.ToList();
 
@@ -363,6 +372,9 @@ namespace EmpireGame
 
             foreach (var unit in units)
             {
+                // Units stored inside a structure (barracks/motor pool/hangar) are
+                // off-map at (-1,-1) — Map.GetTile returns null for them.
+                if (unit.Position.X < 0 || unit.Position.Y < 0) continue;
                 if (unit.MovementPoints <= 0) continue;
                 if (unit is Miner || unit is Sapper) continue; // handled by HandleMining / HandleSappers
 
@@ -379,6 +391,37 @@ namespace EmpireGame
                 }
 
                 HandleLandUnit(unit, aiPlayer, weights);
+            }
+        }
+
+        // Deploy stored land units beyond a small garrison. Without this the AI's
+        // completed units sit in the barracks/motor pool forever — only the human
+        // has a deploy button. Stored units add +3 structure defense each, so a
+        // couple are kept behind as garrison.
+        private void DeployStoredUnits(Player aiPlayer)
+        {
+            const int garrisonToKeep = 2;
+
+            foreach (var s in aiPlayer.Structures.ToList())
+            {
+                List<LandUnit> barracks = (s as Base)?.Barracks ?? (s as City)?.Barracks;
+                List<Unit> motorPool = (s as Base)?.MotorPool ?? (s as City)?.MotorPool;
+                if (barracks == null || motorPool == null) continue;
+
+                while (barracks.Count + motorPool.Count > garrisonToKeep)
+                {
+                    // Field machines first; infantry stays garrisoned longest.
+                    Unit unit = motorPool.Count > 0 ? motorPool[0] : barracks[0];
+
+                    var pos = game.FindAdjacentEmptyTile(s.Position, unit);
+                    if (pos.X == -1) break; // nowhere to stand — try again next turn
+
+                    if (motorPool.Count > 0) motorPool.RemoveAt(0);
+                    else barracks.RemoveAt(0);
+
+                    unit.Position = pos;
+                    game.Map.GetTile(pos).Units.Add(unit);
+                }
             }
         }
 
@@ -633,6 +676,7 @@ namespace EmpireGame
 
             foreach (var sapper in sappers)
             {
+                if (sapper.Position.X < 0 || sapper.Position.Y < 0) continue; // stored in barracks
                 if (sapper.IsBuildingBase || sapper.IsBuildingBridge) continue;
                 if (sapper.MovementPoints <= 0) continue;
 
@@ -1014,9 +1058,19 @@ namespace EmpireGame
             if (aiPlayer.LostStructures.Count == 0) return null;
             Structure nearest = null;
             int nearestDist = int.MaxValue;
-            foreach (var lost in aiPlayer.LostStructures)
+            foreach (var lost in aiPlayer.LostStructures.ToList())
             {
-                if (!game.Map.IsValidPosition(lost.Position)) continue;
+                // Prune stale entries: already recaptured, destroyed, or no longer
+                // on the map — otherwise every land unit marches at this position
+                // forever, freezing the AI.
+                if (!game.Map.IsValidPosition(lost.Position) ||
+                    game.Map.GetTile(lost.Position).Structure != lost ||
+                    lost.OwnerId == aiPlayer.PlayerId)
+                {
+                    aiPlayer.LostStructures.Remove(lost);
+                    continue;
+                }
+
                 int d = Math.Abs(unit.Position.X - lost.Position.X) + Math.Abs(unit.Position.Y - lost.Position.Y);
                 if (d < nearestDist) { nearestDist = d; nearest = lost; }
             }
@@ -1030,7 +1084,7 @@ namespace EmpireGame
             {
                 AIPlaystyle.Aggressive => true,
                 AIPlaystyle.Balanced   => true,
-                AIPlaystyle.Defensive  => remaining <= 1 || true, // always try
+                AIPlaystyle.Defensive  => true, // always try
                 _                      => remaining == 0,
             };
         }
@@ -1133,8 +1187,6 @@ namespace EmpireGame
                 var oldTile      = game.Map.GetTile(attacker.Position);
                 var defenderTile = game.Map.GetTile(defender.Position);
 
-                oldTile.Units.Remove(attacker);
-
                 bool structureCaptured = false;
                 Structure capturedStructure = null;
                 if (defenderTile.Structure != null && defenderTile.Structure.OwnerId == defender.OwnerId
@@ -1164,10 +1216,14 @@ namespace EmpireGame
 
                 if (!structureStillStanding)
                 {
+                    // Advance into the defender's tile
+                    oldTile.Units.Remove(attacker);
                     attacker.Position = defender.Position;
                     defenderTile.Units.Add(attacker);
                     defenderTile.OwnerId = attacker.OwnerId;
                 }
+                // else: the attacker holds its current tile — it must stay in that
+                // tile's unit list or it becomes invisible and untargetable.
 
                 string msg = structureCaptured
                     ? $"⚔️ {defenderOwnerName}'s {defenderUnitName} defeated by {attackerOwnerName}'s {attackerUnitName}, capturing {capturedStructure.GetName()}!"
@@ -1231,14 +1287,16 @@ namespace EmpireGame
                     else
                         messageCallback?.Invoke($"💥 {unitOwnerName}'s {unit.GetName()} attacked {sOwnerName}'s {nextTile.Structure.GetName()} ({nextTile.Structure.Life}/{nextTile.Structure.MaxLife} HP)", MessageType.Combat);
 
-                    unit.MovementPoints = 0;
+                    // Attacking ends the move — zero movementLeft so the final
+                    // assignment below doesn't hand the movement back.
+                    movementLeft = 0;
                     break;
                 }
 
                 // Stop before engaging enemy units (ExecuteCombat handles it)
                 var enemy = nextTile.Units.FirstOrDefault(u => u.OwnerId != unit.OwnerId &&
                                                                !(u is Spy sp && !sp.IsRevealed));
-                if (enemy != null) { ExecuteCombat(unit, enemy, aiPlayer); break; }
+                if (enemy != null) { ExecuteCombat(unit, enemy, aiPlayer); movementLeft = 0; break; }
 
                 bool friendly = nextTile.Units.Any(u => u.OwnerId == unit.OwnerId);
                 if (friendly) break;

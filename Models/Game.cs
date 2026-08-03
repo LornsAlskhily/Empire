@@ -92,6 +92,10 @@ public class Game
                 // Restore movement points
                 unit.MovementPoints = unit.MaxMovementPoints;
 
+                // Artillery gets its once-per-turn attack back
+                if (unit is Artillery artilleryUnit)
+                    artilleryUnit.HasAttackedThisTurn = false;
+
                 // A sapper disrupting a supply line is immobile.
                 if (unit.IsDisruptingSupply)
                     unit.MovementPoints = 0;
@@ -315,30 +319,9 @@ public class Game
         }
     }
 
-    private int GetUnitVisionRange(Unit unit)
-    {
-        return unit switch
-        {
-            Fighter => 6,
-            Bomber => 6,
-            Tanker => 6,
-            Carrier => 5,
-            Battleship => 5,
-            Destroyer => 4,
-            Submarine => 3,
-            PatrolBoat => 4,
-            Transport => 3,
-            Tank => 2,
-            Artillery => 6,
-            AntiAircraft => 6,
-            Spy => 3,
-            Army => 1,
-            OrbitingSatellite orbitSat => orbitSat.VisionRadius,
-            ASATSatellite asat => asat.VisionRadius,
-            GeosynchronousSatellite geoSat => geoSat.VisionRadius,
-            _ => 2
-        };
-    }
+    // Delegates to the canonical vision table in Player so sentry wake-ups and
+    // fog of war can never disagree about what a unit can see.
+    private int GetUnitVisionRange(Unit unit) => Player.GetUnitVisionRange(unit);
 
     private void ProcessUnitOrders(Unit unit)
     {
@@ -646,7 +629,7 @@ public class Game
             // If couldn't place in storage, put on adjacent tile
             if (!placed)
             {
-                var adjacentPos = FindAdjacentEmptyTile(baseStructure.Position);
+                var adjacentPos = FindAdjacentEmptyTile(baseStructure.Position, unit);
                 if (adjacentPos.X != -1)
                 {
                     unit.Position = adjacentPos;
@@ -657,6 +640,7 @@ public class Game
                 {
                     // No space at all - unit is lost
                     player.Units.Remove(unit);
+                    ProductionMessages.Enqueue($"⚠️ {currentOrder.DisplayName} at {baseStructure.GetName()} was lost — storage full and no open adjacent tile!");
                 }
             }
 
@@ -771,7 +755,7 @@ public class Game
             // If couldn't place in storage, put on adjacent tile
             if (!placed)
             {
-                var adjacentPos = FindAdjacentEmptyTile(city.Position);
+                var adjacentPos = FindAdjacentEmptyTile(city.Position, unit);
                 if (adjacentPos.X != -1)
                 {
                     unit.Position = adjacentPos;
@@ -782,6 +766,7 @@ public class Game
                 {
                     // No space at all - unit is lost
                     player.Units.Remove(unit);
+                    ProductionMessages.Enqueue($"⚠️ {currentOrder.DisplayName} at {city.GetName()} was lost — storage full and no open adjacent tile!");
                 }
             }
 
@@ -848,7 +833,7 @@ public class Game
         }
     }
 
-    public TilePosition FindAdjacentEmptyTile(TilePosition centerPos)
+    public TilePosition FindAdjacentEmptyTile(TilePosition centerPos, Unit unitToPlace = null)
     {
         int[] dx = { -1, 0, 1, 0, -1, 1, -1, 1 };
         int[] dy = { 0, 1, 0, -1, -1, -1, 1, 1 };
@@ -861,7 +846,8 @@ public class Game
             {
                 var tile = Map.GetTile(pos);
 
-                if (tile.Units.Count == 0 && tile.Structure == null)
+                if (tile.Units.Count == 0 && tile.Structure == null &&
+                    (unitToPlace == null || tile.CanUnitEnter(unitToPlace)))
                 {
                     return pos;
                 }
@@ -1433,21 +1419,27 @@ public class Game
                     AddAutomaticOrder(bomber, homeBase.Position, AutomaticOrderType.ReturnToBase);
                 }
 
-                // Return surviving escorts and tanker to the nearest friendly base tile
+                // Return surviving escorts and tanker to the nearest friendly base tile,
+                // then land them properly so they hangar and refuel (an aircraft left on
+                // the tile with a stale HomeBaseId would never burn fuel again).
                 if (homeBase != null)
                 {
                     var baseTile = Map.GetTile(homeBase.Position);
                     foreach (var escort in order.Escorts.Where(e => e.Life > 0))
                     {
                         escort.Position = homeBase.Position;
+                        if (escort is AirUnit escortAir) escortAir.HomeBaseId = -1;
                         baseTile.Units.Add(escort);
                         ProductionMessages.Enqueue($"✈ {escort.GetName()} returned from escort mission.");
+                        HandleAircraftLanding(escort);
                     }
                     if (order.TankerUnit != null && order.TankerUnit.Life > 0)
                     {
                         order.TankerUnit.Position = homeBase.Position;
+                        if (order.TankerUnit is AirUnit tankerAir) tankerAir.HomeBaseId = -1;
                         baseTile.Units.Add(order.TankerUnit);
                         ProductionMessages.Enqueue($"⛽ Tanker returned from mission.");
+                        HandleAircraftLanding(order.TankerUnit);
                     }
                 }
 
@@ -1550,8 +1542,10 @@ public class Game
         bool isArtilleryRangedAttack = false;
         if (attacker is Artillery artillery)
         {
-            int distance = Math.Abs(attackerOriginalPosition.X - defender.Position.X) +
-                          Math.Abs(attackerOriginalPosition.Y - defender.Position.Y);
+            // Chebyshev distance: adjacency is 8-directional everywhere else in the
+            // game, so a diagonal neighbor is a melee attack, not a ranged volley.
+            int distance = Math.Max(Math.Abs(attackerOriginalPosition.X - defender.Position.X),
+                                    Math.Abs(attackerOriginalPosition.Y - defender.Position.Y));
             if (distance > 1)
             {
                 isArtilleryRangedAttack = true;
@@ -1668,15 +1662,17 @@ public class Game
                 break;
         }
 
-        // Determine overall winner
-        if (attacker.Life > 0)
+        // Determine overall winner. A win requires the opponent to actually be
+        // destroyed — a ranged artillery volley can end with both sides alive,
+        // in which case neither flag is set.
+        if (defender.Life <= 0 && attacker.Life > 0)
         {
             result.AttackerWon = true;
             // Award veteran status if not already veteran
             if (!attacker.IsVeteran)
                 attacker.IsVeteran = true;
         }
-        else if (defender.Life > 0)
+        else if (attacker.Life <= 0 && defender.Life > 0)
         {
             result.DefenderWon = true;
             // Award veteran status if not already veteran
@@ -1699,14 +1695,10 @@ public class Game
         TerrainType.Land, TerrainType.Plains, TerrainType.Forest, TerrainType.Hills, TerrainType.Mountain
     };
 
-    private int NextStructureId()
-    {
-        int max = 0;
-        foreach (var p in Players)
-            foreach (var s in p.Structures)
-                if (s.StructureId > max) max = s.StructureId;
-        return max + 1;
-    }
+    // All structures must draw from the same allocator as CreateStructure —
+    // a second, non-advancing ID scheme produced duplicate StructureIds, which
+    // corrupts HomeBaseId lookups (aircraft stuck in hangars, patrol duplication).
+    private int NextStructureId() => nextStructureId++;
 
     // Build a mine on the miner's tile, consuming the miner. Returns the mine or null.
     public Mine BuildMine(Miner miner, Player player)

@@ -146,7 +146,9 @@ public class Player
         }
     }
 
-    private int GetUnitVisionRange(Unit unit)
+    // Canonical unit vision table — used for fog of war AND for sentry/vision checks
+    // in Game.cs, so a sentry can only wake on enemies the player can actually see.
+    public static int GetUnitVisionRange(Unit unit)
     {
         return unit switch
         {
@@ -165,6 +167,7 @@ public class Player
             Spy => 3,
             Army => 1,
             OrbitingSatellite sat => sat.VisionRadius,
+            ASATSatellite asat => asat.VisionRadius,
             GeosynchronousSatellite geosat => geosat.VisionRadius,
             _ => 2
         };
