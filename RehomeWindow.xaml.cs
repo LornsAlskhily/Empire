@@ -196,16 +196,21 @@ namespace EmpireGame
 
         private void RemoveFromSource(Unit unit)
         {
+            // Tank/Artillery/AA are LandUnits but live in the motor pool — testing
+            // `is LandUnit` first made Barracks.Remove a no-op, so the vehicle stayed
+            // here AND was delivered to the destination (duplicate unit).
             if (_source is Base sb)
             {
-                if (unit is LandUnit lu) sb.Barracks.Remove(lu);
-                else if (unit is AirUnit au) sb.Airport.Remove(au);
+                if (unit is AirUnit au) sb.Airport.Remove(au);
+                else if (Game.IsMotorPoolUnit(unit)) sb.MotorPool.Remove(unit);
+                else if (unit is LandUnit lu) sb.Barracks.Remove(lu);
                 else sb.MotorPool.Remove(unit);
             }
             else if (_source is City sc)
             {
-                if (unit is LandUnit lu) sc.Barracks.Remove(lu);
-                else if (unit is AirUnit au) sc.Airport.Remove(au);
+                if (unit is AirUnit au) sc.Airport.Remove(au);
+                else if (Game.IsMotorPoolUnit(unit)) sc.MotorPool.Remove(unit);
+                else if (unit is LandUnit lu) sc.Barracks.Remove(lu);
                 else sc.MotorPool.Remove(unit);
             }
         }

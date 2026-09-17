@@ -351,7 +351,7 @@ namespace EmpireGame
                                 // Render units
                                 if (tile.Units.Count > 0)
                                 {
-                                    RenderUnit(pBackBuffer, stride, x, y, tile.Units[0]);
+                                    RenderUnit(pBackBuffer, stride, x, y, tile.Units[0], currentPlayer);
                                 }
                             }
 
@@ -568,10 +568,12 @@ namespace EmpireGame
                 }
             }
         }
-        private unsafe void RenderUnit(IntPtr pBackBuffer, int stride, int tileX, int tileY, Unit unit)
+        private unsafe void RenderUnit(IntPtr pBackBuffer, int stride, int tileX, int tileY, Unit unit, Player currentPlayer)
         {
-            // Don't render enemy units in fog of war
-            Player currentPlayer = game.CurrentPlayer;
+            // Don't render enemy units in fog of war. Uses the player the map is being
+            // rendered FOR (always the human) — reading game.CurrentPlayer here leaked
+            // enemy units onto unexplored tiles during AI turns and drew the human's own
+            // spy as an enemy Army.
             var tilePos = new TilePosition(tileX, tileY);
 
             // Check if this tile is visible to current player

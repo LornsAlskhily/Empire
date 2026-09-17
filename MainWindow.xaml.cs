@@ -213,14 +213,18 @@ namespace EmpireGame
 
             if (unitsWithMovement.Count > 0)
             {
-                // Cycle through units with movement
-                if (currentUnitIndex >= unitsWithMovement.Count)
-                {
-                    currentUnitIndex = 0;
-                }
+                // Cycle relative to the currently selected unit. The list is rebuilt every
+                // call (skip/sleep/sentry remove units), so a persistent counter drifted
+                // and silently skipped the next unit after every such action.
+                int nextIndex;
+                int selectedIdx = selectedUnit != null ? unitsWithMovement.IndexOf(selectedUnit) : -1;
+                if (selectedIdx >= 0)
+                    nextIndex = (selectedIdx + 1) % unitsWithMovement.Count;
+                else
+                    nextIndex = currentUnitIndex >= unitsWithMovement.Count ? 0 : currentUnitIndex;
 
-                Unit unit = unitsWithMovement[currentUnitIndex];
-                currentUnitIndex++;
+                Unit unit = unitsWithMovement[nextIndex];
+                currentUnitIndex = nextIndex;
 
                 SelectUnit(unit);
                 CenterOnPosition(unit.Position);
@@ -625,10 +629,14 @@ namespace EmpireGame
             // scarcity (how many) and allowed terrain (where) come from the registry.
             double sizeFactor = Math.Max(1.0, game.Map.Width / 50.0);
 
+            // Start-screen Resources setting: Scarce ×0.5, Normal ×1, Abundant ×1.5, Plentiful ×2
+            // (GetResourceMultiplier returns 1..4 with Normal = 2). Previously unused.
+            double abundanceFactor = gameSettings.GetResourceMultiplier() / 2.0;
+
             foreach (var type in ResourceRegistry.Mineable)
             {
                 var def = ResourceRegistry.Get(type);
-                int count = (int)Math.Round(ResourceRegistry.BaseCount(def.Scarcity) * sizeFactor);
+                int count = (int)Math.Round(ResourceRegistry.BaseCount(def.Scarcity) * sizeFactor * abundanceFactor);
                 PlaceResourceType(type, count, def.AllowedTerrain, rand);
             }
         }
@@ -1405,7 +1413,7 @@ namespace EmpireGame
 
         private void MapCanvas_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
-            if (game.HasSurrendered)
+            if (game.HasSurrendered || !IsHumanInputAllowed())
                 return;
 
             Point clickPos = e.GetPosition(MapCanvas);
@@ -1591,7 +1599,7 @@ namespace EmpireGame
 
                 if (homeBase != null)
                 {
-                    TilePosition adjacentPos = FindAdjacentEmptyTile(homeBase.Position);
+                    TilePosition adjacentPos = FindAdjacentEmptyTile(homeBase.Position, airUnit);
                     if (adjacentPos.X != -1)
                     {
                         if (homeBase is Base baseStructure)
@@ -1639,7 +1647,7 @@ namespace EmpireGame
 
         private void MapCanvas_MouseRightButtonDown(object sender, MouseButtonEventArgs e)
         {
-            if (game.HasSurrendered)
+            if (game.HasSurrendered || !IsHumanInputAllowed())
                 return;
 
             if (selectedUnit == null)
@@ -1703,8 +1711,10 @@ namespace EmpireGame
 
             // Check range
             bool hasTanker = IncludeTankerCheckbox.IsChecked == true;
-            int effectiveRange = hasTanker ? bomberForMission.MaxFuel : bomberForMission.MaxFuel / 2;
-            int dist = Math.Abs(tilePos.X - bomberForMission.Position.X) + Math.Abs(tilePos.Y - bomberForMission.Position.Y);
+            int effectiveRange = Bomber.EffectiveRangeTiles(bomberForMission, hasTanker);
+            // Chebyshev: aircraft ignore terrain, so A* path length == Chebyshev distance.
+            // This keeps the reticle in agreement with the acceptance check.
+            int dist = Math.Max(Math.Abs(tilePos.X - bomberForMission.Position.X), Math.Abs(tilePos.Y - bomberForMission.Position.Y));
             bool inRange = dist <= effectiveRange;
             var ringColor = inRange
                 ? System.Windows.Media.Brushes.Orange
@@ -2483,7 +2493,7 @@ namespace EmpireGame
             if (aircraft == null || selectedStructure == null)
                 return;
 
-            TilePosition adjacentPos = FindAdjacentEmptyTile(selectedStructure.Position);
+            TilePosition adjacentPos = FindAdjacentEmptyTile(selectedStructure.Position, aircraft);
 
             if (adjacentPos.X == -1)
             {
@@ -2521,7 +2531,7 @@ namespace EmpireGame
                 return;
 
             // Find an adjacent empty tile
-            TilePosition adjacentPos = FindAdjacentEmptyTile(selectedStructure.Position);
+            TilePosition adjacentPos = FindAdjacentEmptyTile(selectedStructure.Position, unit);
 
             if (adjacentPos.X == -1)
             {
@@ -2580,7 +2590,7 @@ namespace EmpireGame
                 return;
 
             // Find an adjacent empty tile
-            TilePosition adjacentPos = FindAdjacentEmptyTile(selectedStructure.Position);
+            TilePosition adjacentPos = FindAdjacentEmptyTile(selectedStructure.Position, unit);
 
             if (adjacentPos.X == -1)
             {
@@ -2638,7 +2648,7 @@ namespace EmpireGame
                 Bomber airportBomber = GetSelectedAircraft() as Bomber;
                 if (airportBomber == null) return;
 
-                TilePosition adjacentPos = FindAdjacentEmptyTile(selectedStructure.Position);
+                TilePosition adjacentPos = FindAdjacentEmptyTile(selectedStructure.Position, airportBomber);
                 if (adjacentPos.X == -1) { MessageDialog.Warn(this, "No airspace to take off into!", "Launch"); return; }
 
                 if (selectedStructure is Base bs) bs.Airport.Remove(airportBomber);
@@ -2658,7 +2668,7 @@ namespace EmpireGame
 
             bomberForMission = theBomber;
             BomberInfoText.Text = $"Bomber @ ({bomberMapPos.X},{bomberMapPos.Y})";
-            BomberRangeText.Text = $"Range: {theBomber.MaxFuel / 2} tiles  (w/ tanker: {theBomber.MaxFuel})";
+            BomberRangeText.Text = $"Range: {Bomber.EffectiveRangeTiles(theBomber, false)} tiles  (w/ tanker: {Bomber.EffectiveRangeTiles(theBomber, true)})";
 
             // Gather escorts: adjacent map tiles + any airport at adjacent structures
             GatherAvailableEscorts(theBomber, bomberMapPos);
@@ -2712,34 +2722,12 @@ namespace EmpireGame
                 }
         }
 
-        private TilePosition FindAdjacentEmptyTile(TilePosition centerPos)
+        private TilePosition FindAdjacentEmptyTile(TilePosition centerPos, Unit unitToPlace)
         {
-            // Check all adjacent tiles
-            int[] dx = { -1, 0, 1, 0, -1, 1, -1, 1 }; // Including diagonals
-            int[] dy = { 0, 1, 0, -1, -1, -1, 1, 1 };
-
-            for (int i = 0; i < 8; i++)
-            {
-                TilePosition pos = new TilePosition(centerPos.X + dx[i], centerPos.Y + dy[i]);
-
-                if (game.Map.IsValidPosition(pos))
-                {
-                    Tile tile = game.Map.GetTile(pos);
-
-                    // Check if tile is empty and has valid terrain
-                    if (tile.Units.Count == 0 &&
-                        tile.Structure == null &&
-                        (tile.Terrain == TerrainType.Land ||
-                         tile.Terrain == TerrainType.Plains ||
-                         tile.Terrain == TerrainType.Forest ||
-                         tile.Terrain == TerrainType.Hills))
-                    {
-                        return pos;
-                    }
-                }
-            }
-
-            return new TilePosition(-1, -1); // No empty tile found
+            // Delegates to the engine's terrain-aware search so the rule is defined once.
+            // Aircraft may take off onto any tile; the old land-only filter here trapped
+            // whole air wings at island and coastal bases.
+            return game.FindAdjacentEmptyTile(centerPos, unitToPlace);
         }
 
         private void UpdateProductionQueue(Base baseStructure)
@@ -3211,6 +3199,7 @@ namespace EmpireGame
                     {
                         capOldOwner.RecordStructureLoss(cap);
                         capOldOwner.Structures.Remove(cap);
+                        game.ClearGarrisonOnCapture(cap, capOldOwner);
                         AddMessage($"⚠️ {capOldOwner.Name} lost {cap.GetName()}!", MessageType.Warning);
                     }
                     cap.OwnerId = unit.OwnerId;
@@ -3318,7 +3307,10 @@ namespace EmpireGame
 
                 if (combatWindow.AttackerRetreated)
                 {
-                    // Attacker retreated - stays in original position with reduced health
+                    // Attacker retreated - stays in original position with reduced health.
+                    // Disengaging ends the unit's turn; otherwise attack→retreat→attack
+                    // could be repeated indefinitely for free chip damage.
+                    unit.MovementPoints = 0;
                     SelectUnit(unit);
 
                     string unitName = unit.GetName().ToLower();
@@ -3395,6 +3387,7 @@ namespace EmpireGame
                                 {
                                     oldOwner.RecordStructureLoss(capturedStructure);
                                     oldOwner.Structures.Remove(capturedStructure);
+                                    game.ClearGarrisonOnCapture(capturedStructure, oldOwner);
                                     AddMessage($"⚠️ {oldOwner.Name} lost {capturedStructure.GetName()}!", MessageType.Warning);
                                 }
 
@@ -3453,6 +3446,26 @@ namespace EmpireGame
                     if (enemyUnit.IsVeteran)
                         survivorName = "veteran " + survivorName;
                     AddMessage($"💥 Barrage hit {survivorName} — {enemyUnit.Life}/{enemyUnit.MaxLife} HP remaining.", MessageType.Combat);
+                }
+                else
+                {
+                    // Mutual destruction — a tie round took both to 0. Remove both now
+                    // rather than leaving two 0-HP units selectable on the map.
+                    game.Map.GetTile(unit.Position)?.Units.Remove(unit);
+                    game.CurrentPlayer.Units.Remove(unit);
+                    game.CurrentPlayer.Statistics.UnitsLost++;
+
+                    destinationTile.Units.Remove(enemyUnit);
+                    Player? mutualDefender = game.Players.FirstOrDefault(p => p.PlayerId == enemyUnit.OwnerId);
+                    if (mutualDefender != null)
+                    {
+                        mutualDefender.Units.Remove(enemyUnit);
+                        mutualDefender.RecordUnitLoss(unit.OwnerId);
+                    }
+                    game.CurrentPlayer.RecordEnemyKill();
+
+                    ClearSelection();
+                    AddMessage($"⚔️ Your {unit.GetName().ToLower()} and the enemy {enemyUnit.GetName().ToLower()} destroyed each other!", MessageType.Combat);
                 }
                 // Update vision and refresh map
                 game.CurrentPlayer.UpdateVision(game.Map);
@@ -3579,6 +3592,7 @@ namespace EmpireGame
                 {
                     oldOwner.RecordStructureLoss(capturedStructure);
                     oldOwner.Structures.Remove(capturedStructure);
+                    game.ClearGarrisonOnCapture(capturedStructure, oldOwner);
                     AddMessage($"⚠️ {oldOwner.Name} lost {capturedStructure.GetName()}!", MessageType.Warning);
                 }
 
@@ -3874,7 +3888,7 @@ namespace EmpireGame
         private void HandleBomberTargetSelection(TilePosition targetPos)
         {
             bool hasTanker = IncludeTankerCheckbox.IsChecked == true;
-            int effectiveRange = hasTanker ? bomberForMission.MaxFuel : bomberForMission.MaxFuel / 2;
+            int effectiveRange = Bomber.EffectiveRangeTiles(bomberForMission, hasTanker);
 
             List<TilePosition> path = game.Map.FindPath(bomberForMission.Position, targetPos, bomberForMission);
 
@@ -4063,11 +4077,12 @@ namespace EmpireGame
             // Fuel warning: round trip requires MaxFuel/2 tiles, no tanker means stranded
             int pathDist = bomberForMission.FlightPath?.Count > 0 ? bomberForMission.FlightPath.Count - 1 : 0;
             bool hasTankerChecked = IncludeTankerCheckbox.IsChecked == true;
-            bool fuelShort = pathDist > bomberForMission.MaxFuel / 2 && !hasTankerChecked;
+            int safeRange = Bomber.EffectiveRangeTiles(bomberForMission, false);
+            bool fuelShort = pathDist > safeRange && !hasTankerChecked;
             if (fuelShort)
             {
                 if (!MessageDialog.Confirm(this,
-                    $"⚠ WARNING: Target is {pathDist} tiles away but bomber can only RTB from {bomberForMission.MaxFuel / 2} tiles without a tanker.\n\nThe bomber may not make it back. Proceed anyway?",
+                    $"⚠ WARNING: Target is {pathDist} tiles away but bomber can only RTB from {safeRange} tiles without a tanker.\n\nThe bomber may not make it back. Proceed anyway?",
                     "Fuel Risk"))
                     return;
             }
@@ -4110,6 +4125,7 @@ namespace EmpireGame
                 // Remove from map tile — a hangar-based escort sits at (-1,-1),
                 // where GetTile returns null, so guard before dereferencing
                 game.Map.GetTile(escort.Position)?.Units.Remove(escort);
+                game.CancelAutomaticOrders(escort);
                 // Also remove from any airport hangar it's sitting in, and mark it
                 // airborne so fuel burn applies during the mission
                 if (escort.HomeBaseId != -1)
@@ -4120,6 +4136,9 @@ namespace EmpireGame
                     else if (homeStruct is City hc) hc.Airport.Remove(escort);
                     escort.HomeBaseId = -1;
                 }
+                // Flying in formation with the bomber: off-map until the mission resolves,
+                // so it can't be selected and duplicated back onto a tile mid-mission
+                escort.Position = new TilePosition(-1, -1);
             }
 
             // Include tanker if selected — also pull it off the map/hangar
@@ -4131,6 +4150,8 @@ namespace EmpireGame
                 {
                     order.TankerUnit = tanker;
                     game.Map.GetTile(tanker.Position)?.Units.Remove(tanker);
+                    game.CancelAutomaticOrders(tanker);
+                    tanker.Position = new TilePosition(-1, -1); // in formation, off-map
                 }
             }
 
@@ -4581,7 +4602,11 @@ namespace EmpireGame
                 (currentTile.Structure is Base || currentTile.Structure is City))
             {
                 Structure structure = currentTile.Structure;
-                
+
+                // A parked unit leaves the map — any queued waypoint/auto order must go
+                // with it, or it runs next turn against position (-1,-1) and crashes.
+                game.CancelAutomaticOrders(selectedUnit);
+
                 // Infantry units (Army, Sapper, Spy) go to barracks
                 if (selectedUnit is Army || selectedUnit is Sapper || selectedUnit is Spy)
                 {
@@ -4686,6 +4711,7 @@ namespace EmpireGame
                     airUnit.Fuel = airUnit.MaxFuel;
                     airUnit.MovementPoints = 0;
                     airUnit.Position = new TilePosition(-1, -1);
+                    game.CancelAutomaticOrders(airUnit); // off-map now — stale orders would NRE
 
                     AddMessage($"{airUnit.GetName()} landed and refueled at {structure.GetName()}", MessageType.Success);
                     ClearSelection();
@@ -4719,6 +4745,7 @@ namespace EmpireGame
                             airUnit.Fuel = airUnit.MaxFuel;
                             airUnit.MovementPoints = 0;
                             airUnit.Position = new TilePosition(-1, -1);
+                            game.CancelAutomaticOrders(airUnit);
 
                             AddMessage($"{airUnit.GetName()} landed on Carrier.", MessageType.Success);
                             ClearSelection();
@@ -4922,11 +4949,34 @@ namespace EmpireGame
             }
         }
 
+        // True while automatic orders are animating. Map clicks are ignored meanwhile:
+        // a second right-click used to start a second movement loop on the same unit,
+        // and a click during the AI's turn treated the human's own units as enemies.
+        private bool _autoOrdersRunning = false;
+
+        private bool IsHumanInputAllowed() => !game.CurrentPlayer.IsAI && !_autoOrdersRunning;
+
         private async Task ProcessAutomaticOrdersWithVisuals()
         {
             if (game.AutomaticOrdersQueue.Count == 0)
                 return;
 
+            if (_autoOrdersRunning)
+                return; // re-entrant call from a click mid-animation — the running loop owns the queue
+
+            _autoOrdersRunning = true;
+            try
+            {
+                await ProcessAutomaticOrdersCore();
+            }
+            finally
+            {
+                _autoOrdersRunning = false;
+            }
+        }
+
+        private async Task ProcessAutomaticOrdersCore()
+        {
             List<AutomaticOrder> ordersToProcess = game.AutomaticOrdersQueue.ToList();
             game.AutomaticOrdersQueue.Clear();
 
@@ -4936,7 +4986,17 @@ namespace EmpireGame
             {
                 // Skip if unit is dead or belongs to a different player
                 if (order.Unit.Life <= 0 || order.Unit.OwnerId != game.CurrentPlayer.PlayerId)
+                {
+                    // A bomber shot down mid-mission must not take its escorts and tanker
+                    // with it into limbo — bring them home before dropping the order
+                    if (order.Unit.Life <= 0 && order.OrderType == AutomaticOrderType.BombingRun)
+                    {
+                        var missionOwner = game.Players.FirstOrDefault(p => p.PlayerId == order.Unit.OwnerId);
+                        if (missionOwner != null)
+                            game.ReturnMissionAircraft(order, missionOwner, order.Destination);
+                    }
                     continue;
+                }
 
                 // Process the order with visual updates
                 (bool shouldContinue, bool enemySpotted) = await game.ProcessAutomaticOrder(
@@ -5560,7 +5620,8 @@ namespace EmpireGame
                 return;
             }
 
-            TilePosition pos = FindAdjacentEmptyTile(mine.Position);
+            var newMiner = new Miner { OwnerId = game.CurrentPlayer.PlayerId, MovementPoints = 0 };
+            TilePosition pos = FindAdjacentEmptyTile(mine.Position, newMiner); // terrain-aware: no miners on water
             if (pos.X == -1)
             {
                 AddMessage("No space next to the mine to deploy a Miner.", MessageType.Warning);
@@ -5571,7 +5632,7 @@ namespace EmpireGame
                 game.CurrentPlayer.AddResource(kv.Key, -kv.Value);
             mine.Population -= popCost;
 
-            var newMiner = new Miner { OwnerId = game.CurrentPlayer.PlayerId, Position = pos, MovementPoints = 0 };
+            newMiner.Position = pos;
             game.Map.GetTile(pos).Units.Add(newMiner);
             game.CurrentPlayer.Units.Add(newMiner);
 

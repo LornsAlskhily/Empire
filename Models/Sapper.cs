@@ -89,7 +89,7 @@
             return false;
 
         // Must be on or adjacent to the target position
-        int distance = Math.Abs(Position.X - position.X) + Math.Abs(Position.Y - position.Y);
+        int distance = Math.Max(Math.Abs(Position.X - position.X), Math.Abs(Position.Y - position.Y)); // 8-directional adjacency
         return distance <= 1;
     }
 
@@ -131,7 +131,7 @@
             return false;
 
         // Must be on or adjacent to the target position
-        int distance = Math.Abs(Position.X - position.X) + Math.Abs(Position.Y - position.Y);
+        int distance = Math.Max(Math.Abs(Position.X - position.X), Math.Abs(Position.Y - position.Y)); // 8-directional adjacency
         return distance <= 1;
     }
 }

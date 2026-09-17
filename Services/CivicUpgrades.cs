@@ -21,7 +21,9 @@ public static class CivicUpgrades
     {
         if (s.HasIndustry || !SpendPop(s, CostIndustry)) return false;
         s.HasIndustry = true;
-        s.ProductionBonus += 0.0125;
+        // +12.5% production. The previous 0.0125 (+1.25%) never changed any unit's
+        // build time, since costs are multiples of 10 — the upgrade was a no-op.
+        s.ProductionBonus += 0.125;
         return true;
     }
 
@@ -101,10 +103,13 @@ public static class CivicUpgrades
 
     public static Army Conscript(Game game, Player p, Structure s)
     {
-        TilePosition pos = game.FindAdjacentEmptyTile(s.Position);
+        // Pass the unit so the terrain check applies — otherwise the conscript can be
+        // placed on a water tile next to a coastal city
+        var army = new Army { OwnerId = p.PlayerId, MovementPoints = 0 };
+        TilePosition pos = game.FindAdjacentEmptyTile(s.Position, army);
         if (pos.X == -1) return null;
         if (!SpendPop(s, CostConscript)) return null;
-        var army = new Army { OwnerId = p.PlayerId, Position = pos, MovementPoints = 0 };
+        army.Position = pos;
         game.ApplyMilitaryUpgrades(army, p.PlayerId);
         game.Map.GetTile(pos).Units.Add(army);
         p.Units.Add(army);

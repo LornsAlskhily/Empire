@@ -147,7 +147,7 @@
         
         gScore[start] = 0;
         fScore[start] = Heuristic(start, goal);
-        openSet.Add(new PathNode(start, (int)fScore[start]));
+        openSet.Add(new PathNode(start, fScore[start]));
         
         while (openSet.Count > 0)
         {
@@ -180,7 +180,7 @@
                     gScore[neighbor.Position] = tentativeGScore;
                     fScore[neighbor.Position] = tentativeGScore + Heuristic(neighbor.Position, goal);
                     
-                    openSet.Add(new PathNode(neighbor.Position, (int)fScore[neighbor.Position]));
+                    openSet.Add(new PathNode(neighbor.Position, fScore[neighbor.Position]));
                 }
             }
         }
@@ -197,10 +197,12 @@
 
     private int Heuristic(TilePosition a, TilePosition b)
     {
-        // Manhattan distance - diagonal costs same as straight
+        // Chebyshev distance: movement is 8-directional and a diagonal step costs the
+        // same as a straight one, so this is the tightest admissible estimate.
+        // (Manhattan overestimated by up to 2× and produced detours around obstacles.)
         int dx = Math.Abs(a.X - b.X);
         int dy = Math.Abs(a.Y - b.Y);
-        return dx + dy;
+        return Math.Max(dx, dy);
     }
 
     private List<TilePosition> ReconstructPath(Dictionary<TilePosition, TilePosition> cameFrom, TilePosition current)

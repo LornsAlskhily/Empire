@@ -107,8 +107,9 @@ public class Player
             if (!map.GetTile(unit.Position).Units.Contains(unit))
                 continue;
 
-            if (unit is OrbitingSatellite || unit is GeosynchronousSatellite)
-                UpdateSatelliteVision(map, unit.Position);
+            // All satellites see from orbit: no line-of-sight blocking, radius per type
+            if (unit is Satellite)
+                UpdateSatelliteVision(map, unit.Position, GetUnitVisionRange(unit));
             else
                 UpdateVisionFromPosition(map, unit.Position, GetUnitVisionRange(unit));
         }
@@ -120,10 +121,11 @@ public class Player
         }
     }
 
-    // Satellites reveal a 20-tile square centered on their position, ignoring LoS.
-    private void UpdateSatelliteVision(Map map, TilePosition center)
+    // Satellites reveal a square of the given half-width centered on their position,
+    // ignoring LoS. Radius comes from the satellite's VisionRadius (orbiter 10, geosync
+    // 15) — previously hardcoded to 10, so the pricier geosync saw no farther.
+    private void UpdateSatelliteVision(Map map, TilePosition center, int half)
     {
-        const int half = 10;
         for (int dx = -half; dx <= half; dx++)
             for (int dy = -half; dy <= half; dy++)
             {

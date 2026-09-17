@@ -163,6 +163,19 @@ public class Game
                         ProductionMessages.Enqueue(
                             $"♻ {order.Units.Count} {unitWord} arrived at {dest.GetName()} from {order.Source.GetName()}.");
                     }
+                    else
+                    {
+                        // No base or city left to receive them — the convoy is lost.
+                        // (Leaving them in player.Units with no tile made them invisible
+                        // ghosts that blocked elimination forever.)
+                        foreach (var unit in order.Units)
+                        {
+                            unit.Life = 0;
+                            player.Units.Remove(unit);
+                        }
+                        ProductionMessages.Enqueue(
+                            $"💀 {order.Units.Count} unit(s) in transit from {order.Source.GetName()} were lost — no friendly base remains.");
+                    }
 
                     player.RehomeTransitOrders.Remove(order);
                 }
@@ -214,21 +227,86 @@ public class Game
             // Remove from player's unit list
             player.Units.Remove(unit);
 
-            // If it's an air unit, also remove from any base storage
-            if (unit is AirUnit airUnit && airUnit.HomeBaseId != -1)
+            // Remove from any structure storage list (hangar, barracks, motor pool,
+            // shipyard) — a dead unit left in one permanently occupies a slot.
+            foreach (var structure in player.Structures)
             {
-                // Find the base/city and remove from airport
-                var homeBase = player.Structures.FirstOrDefault(s => s.StructureId == airUnit.HomeBaseId);
-                if (homeBase is Base baseStructure)
+                if (structure is Base b)
                 {
-                    baseStructure.Airport.Remove(airUnit);
+                    if (unit is AirUnit a) b.Airport.Remove(a);
+                    if (unit is LandUnit l) b.Barracks.Remove(l);
+                    if (unit is SeaUnit s) b.Shipyard.Remove(s);
+                    b.MotorPool.Remove(unit);
                 }
-                else if (homeBase is City city)
+                else if (structure is City c)
                 {
-                    city.Airport.Remove(airUnit);
+                    if (unit is AirUnit a) c.Airport.Remove(a);
+                    if (unit is LandUnit l) c.Barracks.Remove(l);
+                    c.MotorPool.Remove(unit);
                 }
             }
+
+            // Aircraft docked on a carrier (HomeBaseId == -2)
+            if (unit is AirUnit docked && docked.HomeBaseId == -2)
+            {
+                foreach (var carrier in player.Units.OfType<Carrier>())
+                    carrier.DockedAircraft.Remove(docked);
+            }
+
+            // A sunk carrier takes its docked aircraft down with it
+            if (unit is Carrier sunk)
+            {
+                foreach (var plane in sunk.DockedAircraft.ToList())
+                {
+                    plane.Life = 0;
+                    player.Units.Remove(plane);
+                    ProductionMessages.Enqueue($"💀 {plane.GetName()} lost with the carrier.");
+                }
+                sunk.DockedAircraft.Clear();
+            }
         }
+    }
+
+    // When a base/city changes hands its garrison does not come along: the stored
+    // units are destroyed and removed from the old owner's roster. Without this the
+    // captor's panel lists enemy-owned units it can deploy, and the old owner keeps
+    // ghost units that block elimination forever.
+    public void ClearGarrisonOnCapture(Structure captured, Player oldOwner)
+    {
+        IEnumerable<Unit> stored = captured switch
+        {
+            Base b => b.Airport.Cast<Unit>().Concat(b.Barracks).Concat(b.MotorPool).Concat(b.Shipyard),
+            City c => c.Airport.Cast<Unit>().Concat(c.Barracks).Concat(c.MotorPool),
+            _ => Enumerable.Empty<Unit>()
+        };
+
+        foreach (var unit in stored.ToList())
+        {
+            unit.Life = 0;
+            oldOwner?.Units.Remove(unit);
+        }
+
+        if (captured is Base cb)
+        {
+            cb.Airport.Clear(); cb.Barracks.Clear(); cb.MotorPool.Clear(); cb.Shipyard.Clear();
+            cb.ProductionQueue.Clear();
+            cb.UnitsBeingRepaired.Clear();
+        }
+        else if (captured is City cc)
+        {
+            cc.Airport.Clear(); cc.Barracks.Clear(); cc.MotorPool.Clear();
+            cc.ProductionQueue.Clear();
+            cc.UnitsBeingRepaired.Clear();
+        }
+    }
+
+    // Drop any queued automatic order for a unit — used when it is parked, landed,
+    // or otherwise taken off the map so a stale order can't run against (-1,-1).
+    public void CancelAutomaticOrders(Unit unit)
+    {
+        if (AutomaticOrdersQueue.Count == 0) return;
+        var keep = AutomaticOrdersQueue.Where(o => o.Unit.UnitId != unit.UnitId).ToList();
+        AutomaticOrdersQueue = new Queue<AutomaticOrder>(keep);
     }
     private void MoveOrbitingSatellite(OrbitingSatellite satellite, Player player)
     {
@@ -303,6 +381,10 @@ public class Game
         {
             // Only sentry units auto-wake; sleeping units stay asleep regardless
             if (!unit.IsOnSentry) continue;
+
+            // Stored units are off-map — GetTilesInRadius((-1,-1)) would return real
+            // tiles near the origin and wake them on enemies they can't see
+            if (unit.Position.X < 0 || unit.Position.Y < 0) continue;
 
             int visionRange = GetUnitVisionRange(unit);
             var tilesInVision = Map.GetTilesInRadius(unit.Position, visionRange);
@@ -521,6 +603,9 @@ public class Game
 
     private void ProcessProduction(Base baseStructure, Player player)
     {
+        // Repairs must tick even when nothing is being built
+        ProcessRepairs(baseStructure);
+
         if (baseStructure.ProductionQueue.Count == 0)
             return;
 
@@ -640,6 +725,8 @@ public class Game
                 {
                     // No space at all - unit is lost
                     player.Units.Remove(unit);
+                    if (unit is OrbitingSatellite lostSat)
+                        player.UnregisterOrbitingSatellite(lostSat.Orbit); // free the orbit slot again
                     ProductionMessages.Enqueue($"⚠️ {currentOrder.DisplayName} at {baseStructure.GetName()} was lost — storage full and no open adjacent tile!");
                 }
             }
@@ -648,13 +735,13 @@ public class Game
             baseStructure.ProductionQueue.Dequeue();
             baseStructure.CurrentProductionProgress = 0;
         }
-
-        // Process repairs
-        ProcessRepairs(baseStructure);
     }
 
     private void ProcessProduction(City city, Player player)
     {
+        // Repairs must tick even when nothing is being built
+        ProcessRepairs(city);
+
         if (city.ProductionQueue.Count == 0)
             return;
 
@@ -766,6 +853,8 @@ public class Game
                 {
                     // No space at all - unit is lost
                     player.Units.Remove(unit);
+                    if (unit is OrbitingSatellite lostSat)
+                        player.UnregisterOrbitingSatellite(lostSat.Orbit); // free the orbit slot again
                     ProductionMessages.Enqueue($"⚠️ {currentOrder.DisplayName} at {city.GetName()} was lost — storage full and no open adjacent tile!");
                 }
             }
@@ -774,9 +863,6 @@ public class Game
             city.ProductionQueue.Dequeue();
             city.CurrentProductionProgress = 0;
         }
-
-        // Process repairs
-        ProcessRepairs(city);
     }
 
     private void ProcessRepairs(Base baseStructure)
@@ -971,6 +1057,13 @@ public class Game
         if (owner == null)
             return (false, false);
 
+        // A unit that has since been parked/landed/stored is off the map — its
+        // order is void. Map.GetTile returns null for (-1,-1), so this must come
+        // before any tile access.
+        var unitTile = Map.GetTile(order.Unit.Position);
+        if (unitTile == null || !unitTile.Units.Contains(order.Unit))
+            return (false, false);
+
         // Handle patrol orders differently
         if (order.OrderType == AutomaticOrderType.Patrol)
         {
@@ -984,6 +1077,16 @@ public class Game
         }
 
         // Regular movement orders (ReturnToBase, etc.)
+
+        // Already at the destination (e.g. RTB issued while sitting on the base tile):
+        // a one-tile path would never enter the move loop, so land here and finish.
+        if (order.Unit.Position.Equals(order.Destination))
+        {
+            if (order.OrderType == AutomaticOrderType.ReturnToBase)
+                HandleAircraftLanding(order.Unit);
+            return (false, false);
+        }
+
         if (order.CurrentPath.Count == 0 || order.PathIndex >= order.CurrentPath.Count)
         {
             order.CurrentPath = Map.FindPath(order.Unit.Position, order.Destination, order.Unit);
@@ -1153,11 +1256,17 @@ public class Game
                             }
                         }
 
-                        // Move to next waypoint
-                        order.CurrentWaypointIndex++;
-                        if (order.CurrentWaypointIndex >= order.PatrolWaypoints.Count)
+                        // Move to next waypoint. The route is [start, WP…, start], so after
+                        // wrapping, index 0 is the tile we're standing on — skip any waypoint
+                        // that equals the current position or the patrol stalls forever.
+                        for (int guard = 0; guard < order.PatrolWaypoints.Count; guard++)
                         {
-                            order.CurrentWaypointIndex = 0;
+                            order.CurrentWaypointIndex++;
+                            if (order.CurrentWaypointIndex >= order.PatrolWaypoints.Count)
+                                order.CurrentWaypointIndex = 0;
+
+                            if (!order.PatrolWaypoints[order.CurrentWaypointIndex].Equals(order.Unit.Position))
+                                break;
                         }
 
                         order.CurrentPath.Clear();
@@ -1265,12 +1374,9 @@ public class Game
             {
                 var tile = Map.GetTile(pos);
 
-                if (tile.Units.Count == 0 &&
-                    tile.Structure == null &&
-                    (tile.Terrain == TerrainType.Land ||
-                     tile.Terrain == TerrainType.Plains ||
-                     tile.Terrain == TerrainType.Forest ||
-                     tile.Terrain == TerrainType.Hills))
+                // Aircraft can fly over any terrain — restricting takeoff to land tiles
+                // trapped whole air wings at island and coastal bases
+                if (tile.Units.Count == 0 && tile.Structure == null)
                 {
                     return pos;
                 }
@@ -1321,16 +1427,25 @@ public class Game
         if (!(order.Unit is Bomber bomber))
             return (false, false);
 
-        // Tanker doubles effective round-trip range
-        int effectiveRange = order.HasTanker ? bomber.MaxFuel : bomber.MaxFuel / 2;
+        // Fuel burns once per TURN (AirUnit.ConsumeFuel), and each turn the bomber flies
+        // MaxMovementPoints tiles — so range in tiles is fuel-turns × tiles-per-turn.
+        // Without a tanker only half the fuel is available for the outbound leg.
+        int effectiveRange = Bomber.EffectiveRangeTiles(bomber, order.HasTanker);
 
         // Build path on first call
         if (order.CurrentPath.Count == 0 || order.PathIndex >= order.CurrentPath.Count)
         {
             order.CurrentPath = Map.FindPath(bomber.Position, order.Destination, bomber);
             order.PathIndex = 1;
-            if (order.CurrentPath.Count == 0 || order.CurrentPath.Count > effectiveRange)
+            if (order.CurrentPath.Count == 0 || order.CurrentPath.Count - 1 > effectiveRange)
+            {
+                // Mission aborted — bring the escorts and tanker home instead of
+                // leaving them stranded off-map burning fuel.
+                ProductionMessages.Enqueue($"📻 Bombing run aborted — target unreachable. Escorts returning to base.");
+                ReturnMissionAircraft(order, owner, bomber.Position);
+                bomber.CurrentOrders.Type = OrderType.None;
                 return (false, false);
+            }
         }
 
         // Move toward target, consuming movement points
@@ -1367,6 +1482,10 @@ public class Game
                     {
                         var escort = liveEscorts[0];
                         ProductionMessages.Enqueue($"🛡 {EmpireGame.Services.Chatter.EscortShielding(escort.GetName())}");
+                        // Escorts fly off-map with the bomber at (-1,-1). CalculateCombat
+                        // reads the defender's tile, so give the escort the bomber's position
+                        // for the duration of the engagement.
+                        escort.Position = bomber.Position;
                         var escortResult = CalculateCombat(defender, escort, defender.Position);
                         PendingCombatReplays.Enqueue(escortResult);
                         if (escort.Life <= 0)
@@ -1375,6 +1494,10 @@ public class Game
                             targetTile.Units.Remove(escort);
                             Players.FirstOrDefault(p => p.PlayerId == escort.OwnerId)?.Units.Remove(escort);
                             liveEscorts.RemoveAt(0);
+                        }
+                        else
+                        {
+                            escort.Position = new TilePosition(-1, -1); // back in formation, off-map
                         }
                         if (defender.Life <= 0)
                         {
@@ -1419,35 +1542,57 @@ public class Game
                     AddAutomaticOrder(bomber, homeBase.Position, AutomaticOrderType.ReturnToBase);
                 }
 
-                // Return surviving escorts and tanker to the nearest friendly base tile,
-                // then land them properly so they hangar and refuel (an aircraft left on
-                // the tile with a stale HomeBaseId would never burn fuel again).
-                if (homeBase != null)
-                {
-                    var baseTile = Map.GetTile(homeBase.Position);
-                    foreach (var escort in order.Escorts.Where(e => e.Life > 0))
-                    {
-                        escort.Position = homeBase.Position;
-                        if (escort is AirUnit escortAir) escortAir.HomeBaseId = -1;
-                        baseTile.Units.Add(escort);
-                        ProductionMessages.Enqueue($"✈ {escort.GetName()} returned from escort mission.");
-                        HandleAircraftLanding(escort);
-                    }
-                    if (order.TankerUnit != null && order.TankerUnit.Life > 0)
-                    {
-                        order.TankerUnit.Position = homeBase.Position;
-                        if (order.TankerUnit is AirUnit tankerAir) tankerAir.HomeBaseId = -1;
-                        baseTile.Units.Add(order.TankerUnit);
-                        ProductionMessages.Enqueue($"⛽ Tanker returned from mission.");
-                        HandleAircraftLanding(order.TankerUnit);
-                    }
-                }
+                // Return surviving escorts and tanker to the nearest friendly base
+                ReturnMissionAircraft(order, owner, bomber.Position);
 
                 return (false, false);
             }
         }
 
         return (order.PathIndex < order.CurrentPath.Count, false);
+    }
+
+    // Bring a bombing run's escorts and tanker home to the nearest friendly base/city
+    // and land them properly so they hangar and refuel. Used on mission completion AND
+    // on abort — an aircraft left off-map with a stale HomeBaseId is invisible and
+    // either never burns fuel or burns it until it silently crashes.
+    public void ReturnMissionAircraft(AutomaticOrder order, Player owner, TilePosition nearPosition)
+    {
+        var homeBase = owner.Structures
+            .Where(s => s is Base || s is City)
+            .OrderBy(s => Math.Abs(s.Position.X - nearPosition.X) + Math.Abs(s.Position.Y - nearPosition.Y))
+            .FirstOrDefault();
+
+        var aircraft = order.Escorts.Where(e => e.Life > 0).ToList();
+        if (order.TankerUnit != null && order.TankerUnit.Life > 0)
+            aircraft.Add(order.TankerUnit);
+
+        if (aircraft.Count == 0) return;
+
+        if (homeBase == null)
+        {
+            // Nowhere to land — the flight is lost
+            foreach (var a in aircraft)
+            {
+                a.Life = 0;
+                owner.Units.Remove(a);
+                ProductionMessages.Enqueue($"💀 {a.GetName()} had no base to return to and was lost.");
+            }
+            return;
+        }
+
+        var baseTile = Map.GetTile(homeBase.Position);
+        foreach (var a in aircraft)
+        {
+            a.Position = homeBase.Position;
+            if (a is AirUnit air) air.HomeBaseId = -1;
+            if (!baseTile.Units.Contains(a))
+                baseTile.Units.Add(a);
+            ProductionMessages.Enqueue(a is Tanker
+                ? "⛽ Tanker returned from mission."
+                : $"✈ {a.GetName()} returned from escort mission.");
+            HandleAircraftLanding(a);
+        }
     }
 
     private void HandleAircraftLanding(Unit unit)
@@ -1496,15 +1641,7 @@ public class Game
     public void AddAutomaticOrder(Unit unit, TilePosition destination, AutomaticOrderType orderType)
     {
         // Remove any existing automatic orders for this unit
-        var newQueue = new Queue<AutomaticOrder>();
-        foreach (var order in AutomaticOrdersQueue)
-        {
-            if (order.Unit.UnitId != unit.UnitId)
-            {
-                newQueue.Enqueue(order);
-            }
-        }
-        AutomaticOrdersQueue = newQueue;
+        CancelAutomaticOrders(unit);
 
         // Add the new order
         var newOrder = new AutomaticOrder(unit, destination, orderType);
@@ -1973,13 +2110,21 @@ public class Game
 
         int totalUnits = unitsOnMap + unitsInStorage;
 
-        // A player is eliminated only if they have no structures AND no units anywhere
-        return player.Structures.Count == 0 && totalUnits == 0;
+        // A player is eliminated only if they have no bases/cities AND no units anywhere.
+        // Mines don't count — a lone remote mine can't produce anything or win.
+        int productiveStructures = player.Structures.Count(s => s is Base || s is City);
+        return productiveStructures == 0 && totalUnits == 0;
     }
+
+    // Vehicles are LandUnits but live in the motor pool, not the barracks
+    public static bool IsMotorPoolUnit(Unit unit) =>
+        unit is Tank || unit is Artillery || unit is AntiAircraft;
 
     private void DeliverRehomeUnit(Unit unit, Structure dest, Player player)
     {
-        unit.Position = dest.Position;
+        // Stored units are off-map at (-1,-1), same as production/park/land. A stored
+        // unit with a real position looks deployable to the AI and the Next-Unit cycle.
+        var stored = new TilePosition(-1, -1);
 
         if (unit is AirUnit airUnit)
         {
@@ -1991,14 +2136,22 @@ public class Game
                 else if (dest is City dc2) dc2.Airport.Add(airUnit);
                 airUnit.HomeBaseId = dest.StructureId;
                 airUnit.Fuel = airUnit.MaxFuel;
+                airUnit.Position = stored;
             }
             else
             {
-                // Airport full — place on map tile adjacent to base
-                var tile = Map.GetTile(dest.Position);
-                tile.Units.Add(airUnit);
-                ProductionMessages.Enqueue($"⚠ Airport at {dest.GetName()} full — {airUnit.GetName()} placed on map.");
+                // Airport full — circle over the base, airborne (burns fuel, can land later)
+                airUnit.Position = dest.Position;
+                airUnit.HomeBaseId = -1;
+                Map.GetTile(dest.Position).Units.Add(airUnit);
+                ProductionMessages.Enqueue($"⚠ Airport at {dest.GetName()} full — {airUnit.GetName()} is circling overhead.");
             }
+        }
+        else if (IsMotorPoolUnit(unit))
+        {
+            unit.Position = stored;
+            if (dest is Base db) db.MotorPool.Add(unit);
+            else if (dest is City dc) dc.MotorPool.Add(unit);
         }
         else if (unit is LandUnit landUnit)
         {
@@ -2006,17 +2159,20 @@ public class Game
             var barracks = dest is Base db ? db.Barracks.Cast<LandUnit>() : ((City)dest).Barracks.Cast<LandUnit>();
             if (barracks.Count() < maxBar)
             {
+                landUnit.Position = stored;
                 if (dest is Base db2) db2.Barracks.Add(landUnit);
                 else if (dest is City dc2) dc2.Barracks.Add(landUnit);
             }
             else
             {
-                var tile = Map.GetTile(dest.Position);
-                tile.Units.Add(landUnit);
+                landUnit.Position = dest.Position;
+                Map.GetTile(dest.Position).Units.Add(landUnit);
+                ProductionMessages.Enqueue($"⚠ Barracks at {dest.GetName()} full — {landUnit.GetName()} deployed outside.");
             }
         }
         else
         {
+            unit.Position = stored;
             if (dest is Base db) db.MotorPool.Add(unit);
             else if (dest is City dc) dc.MotorPool.Add(unit);
         }

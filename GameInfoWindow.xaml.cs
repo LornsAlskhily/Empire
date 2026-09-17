@@ -125,9 +125,9 @@ namespace EmpireGame
         {
             Artillery  a => $"Ranged attack (range {a.AttackRange}), no counter-attack",
             Submarine  _  => "Can submerge (invisible to enemies) — requires 1 ☢️",
-            Bomber     b => $"Bombing runs, fuel {b.MaxFuel} tiles",
-            Fighter    f => $"Intercepts air units, fuel {f.MaxFuel} tiles",
-            Tanker     t => $"Refuels air units in flight, fuel {t.MaxFuel} tiles",
+            Bomber     b => $"Bombing runs, fuel {b.MaxFuel} turns (~{Bomber.EffectiveRangeTiles(b, false)} tiles out and back)",
+            Fighter    f => $"Intercepts air units, fuel {f.MaxFuel} turns",
+            Tanker     t => $"Refuels air units in flight, fuel {t.MaxFuel} turns",
             Transport  t => $"Carries up to {t.Capacity} land units",
             Carrier    c => $"Carries up to {c.Capacity} aircraft",
             Sapper     _ => "Builds bases & bridges, disrupts supply lines",

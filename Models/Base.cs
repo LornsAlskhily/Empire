@@ -40,9 +40,11 @@
 
     public override int GetDefenseBonus()
     {
-        // Barracks and motor-pool units garrison the base, raising its defense
+        // Barracks and motor-pool units garrison the base, raising its defense.
+        // Capped: uncapped, ~17 stored tanks pushed the minimum defender score above
+        // the maximum attacker score of any unit, making the base unkillable.
         int bonus = 50;
-        int garrisonCount = Barracks.Count + MotorPool.Count;
+        int garrisonCount = Math.Min(Barracks.Count + MotorPool.Count, Structure.MAX_GARRISON_BONUS_UNITS);
         bonus += garrisonCount * 3;
         return bonus;
     }

@@ -21,4 +21,14 @@
     {
         return true;
     }
+
+    // Mission range in TILES. Fuel burns once per turn (AirUnit.ConsumeFuel) and the
+    // bomber flies MaxMovementPoints tiles per turn, so range = fuel-turns × tiles/turn.
+    // Without a tanker, half the fuel is reserved for the return leg.
+    // Single source of truth for the reticle, the target check, and the engine.
+    public static int EffectiveRangeTiles(Bomber bomber, bool hasTanker)
+    {
+        int fuelTurns = hasTanker ? bomber.MaxFuel : bomber.MaxFuel / 2;
+        return (int)(fuelTurns * bomber.MaxMovementPoints);
+    }
 }

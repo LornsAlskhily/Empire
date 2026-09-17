@@ -33,9 +33,10 @@
 
     public override int GetDefenseBonus()
     {
-        // Barracks and motor-pool units garrison the city, raising its defense
+        // Barracks and motor-pool units garrison the city, raising its defense.
+        // Capped so a stockpiled garrison can't make the city mathematically unkillable.
         int bonus = 75;
-        int garrisonCount = Barracks.Count + MotorPool.Count;
+        int garrisonCount = Math.Min(Barracks.Count + MotorPool.Count, Structure.MAX_GARRISON_BONUS_UNITS);
         bonus += garrisonCount * 3;
         return bonus;
     }
@@ -90,11 +91,6 @@
         {
             return false;
         }
-        else if (unitType == typeof(Sapper))
-{
-    return true; // No capacity limit for sappers
-}
-    
         return true; // Other units have no capacity limit
     }
 }

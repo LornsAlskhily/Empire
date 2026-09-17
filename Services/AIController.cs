@@ -51,7 +51,8 @@ namespace EmpireGame
             HandleProduction(aiPlayer);
             HandleMining(aiPlayer);
             HandleUnits(aiPlayer);
-            HandleSappers(aiPlayer);
+            HandleSappers(aiPlayer);          // base/bridge construction has priority…
+            HandleSapperDisruption(aiPlayer); // …idle sappers then go after enemy supply lines
             HandleCivicUpgrades(aiPlayer);
             game.CheckForEliminatedPlayers();
         }
@@ -134,7 +135,13 @@ namespace EmpireGame
                 var target = FindNearestUnminedResource(miner.Position);
                 if (target != null) MoveToward(miner, target.Value, aiPlayer);
             }
+        }
 
+        // Runs AFTER HandleSappers so it only gets sappers with movement left — when it
+        // ran first it pinned or walked every sapper toward enemy supply lines and the AI
+        // never built another base or bridge.
+        private void HandleSapperDisruption(Player aiPlayer)
+        {
             foreach (var sapper in aiPlayer.Units.OfType<Sapper>().ToList())
             {
                 if (sapper.IsDisruptingSupply || sapper.IsBuildingBase || sapper.IsBuildingBridge) continue;
@@ -443,6 +450,7 @@ namespace EmpireGame
                     var oldOwner = game.Players.FirstOrDefault(p => p.PlayerId == cap.OwnerId);
                     oldOwner?.RecordStructureLoss(cap);
                     oldOwner?.Structures.Remove(cap);
+                    game.ClearGarrisonOnCapture(cap, oldOwner);
                     messageCallback?.Invoke($"⚠️ {oldOwner?.Name} lost {cap.GetName()}!", MessageType.Warning);
                     cap.OwnerId = aiPlayer.PlayerId;
                     cap.Life = cap.MaxLife;
@@ -1196,6 +1204,7 @@ namespace EmpireGame
                     structureCaptured  = true;
                     defenderOwner?.RecordStructureLoss(capturedStructure);
                     defenderOwner?.Structures.Remove(capturedStructure);
+                    game.ClearGarrisonOnCapture(capturedStructure, defenderOwner);
                     capturedStructure.OwnerId = attacker.OwnerId;
                     capturedStructure.Life = capturedStructure.MaxLife;
                     capturedStructure.CustomName = EmpireGame.Services.CommanderCityNames.NextCityName(attackerOwner);
@@ -1253,6 +1262,19 @@ namespace EmpireGame
                     attackerOwner.HasBeenEliminated = true;
                     messageCallback?.Invoke($"💀 {attackerOwner.Name} has been eliminated!", MessageType.Critical);
                 }
+            }
+            else if (attacker.Life <= 0 && defender.Life <= 0)
+            {
+                // Mutual destruction (tie round took both to 0) — remove both
+                game.Map.GetTile(attacker.Position)?.Units.Remove(attacker);
+                attackerOwner?.Units.Remove(attacker);
+                attackerOwner?.RecordUnitLoss(defender.OwnerId);
+
+                game.Map.GetTile(defender.Position)?.Units.Remove(defender);
+                defenderOwner?.Units.Remove(defender);
+                defenderOwner?.RecordUnitLoss(attacker.OwnerId);
+
+                messageCallback?.Invoke($"⚔️ {attackerOwnerName}'s {attackerUnitName} and {defenderOwnerName}'s {defenderUnitName} destroyed each other!", MessageType.Combat);
             }
 
             if (attacker.Life > 0) attacker.MovementPoints = 0;
@@ -1319,6 +1341,7 @@ namespace EmpireGame
 
                     oldOwner?.RecordStructureLoss(cap);
                     oldOwner?.Structures.Remove(cap);
+                    game.ClearGarrisonOnCapture(cap, oldOwner);
                     messageCallback?.Invoke($"⚠️ {oldOwnerName} lost {cap.GetName()}!", MessageType.Warning);
 
                     cap.OwnerId = unit.OwnerId;

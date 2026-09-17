@@ -1,5 +1,9 @@
 ﻿public abstract class Structure
 {
+    // Max stored units that count toward garrison defense (+3 each). Uncapped, a
+    // large motor pool made structures impossible to damage.
+    public const int MAX_GARRISON_BONUS_UNITS = 8;
+
     public int StructureId { get; set; }
     public TilePosition Position { get; set; }  
     public int OwnerId { get; set; }
