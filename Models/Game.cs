@@ -943,10 +943,16 @@ public class Game
         return new TilePosition(-1, -1);
     }
 
+    // The one allocator for unit ids. Every unit created outside CreateUnit (starting
+    // forces, conscripts, miners built at a mine, debug spawns) must take its id from
+    // here: automatic orders are keyed on UnitId, so units left at the default 0
+    // cancelled each other's waypoints.
+    public int NextUnitId() => nextUnitId++;
+
     private Unit CreateUnit(Type unitType, TilePosition position, int ownerId)
     {
         var unit = (Unit)Activator.CreateInstance(unitType);
-        unit.UnitId = nextUnitId++;
+        unit.UnitId = NextUnitId();
         unit.Position = position;
         unit.OwnerId = ownerId;
         ApplyMilitaryUpgrades(unit, ownerId);
@@ -1105,6 +1111,20 @@ public class Game
 
             if (cost <= order.Unit.MovementPoints)
             {
+                // The path is cached across turns and ignores units, so an enemy may have
+                // moved onto the next tile (or it may hold a standing enemy structure).
+                // Stepping there put both sides on one tile with no combat: halt and hand
+                // the unit back to the player instead. Aircraft are exempt: they overfly
+                // ground units, and one returning to base on low fuel must not be stopped.
+                bool enemyAhead = !(order.Unit is AirUnit) && (nextTile.Units.Any(u => u.OwnerId != order.Unit.OwnerId && !(u is Satellite))
+                    || (nextTile.Structure != null && nextTile.Structure.OwnerId != order.Unit.OwnerId
+                        && nextTile.Structure.Life > 0 && !order.Unit.CanEnterEnemyStructure(nextTile)));
+                if (enemyAhead)
+                {
+                    order.Unit.WakeUp();
+                    return (false, true);
+                }
+
                 bool isDestination = order.CurrentPath[order.PathIndex].Equals(order.Destination);
                 bool occupied = nextTile.Units.Any(u => u.OwnerId == order.Unit.OwnerId && u.UnitId != order.Unit.UnitId);
 
@@ -1614,6 +1634,10 @@ public class Game
                 baseStructure.Airport.Add(airUnit);
                 airUnit.HomeBaseId = baseStructure.StructureId;
                 airUnit.Fuel = airUnit.MaxFuel;
+                // Hangared aircraft are off-map, like every other stored unit. Left on
+                // the base tile's coordinates it stayed in the Next Unit cycle and could
+                // be flown out while still listed in the airport.
+                airUnit.Position = new TilePosition(-1, -1);
                 ProductionMessages.Enqueue($"🛬 {airUnit.GetName()} landed and refueled at {baseStructure.GetName()}.");
             }
             else
@@ -1629,6 +1653,7 @@ public class Game
                 city.Airport.Add(airUnit);
                 airUnit.HomeBaseId = city.StructureId;
                 airUnit.Fuel = airUnit.MaxFuel;
+                airUnit.Position = new TilePosition(-1, -1); // off-map while hangared (see Base branch)
                 ProductionMessages.Enqueue($"🛬 {airUnit.GetName()} landed and refueled at {city.GetName()}.");
             }
             else
@@ -1669,7 +1694,11 @@ public class Game
             Defender = defender,
             AttackerOriginalPosition = attackerOriginalPosition,
             AttackerInitialLife = attacker.Life,
-            DefenderInitialLife = defender.Life
+            DefenderInitialLife = defender.Life,
+            // Veterancy is awarded below, before the fight is shown; the combat window
+            // needs the pre-fight state to draw the icons and to undo it on a retreat.
+            AttackerWasVeteran = attacker.IsVeteran,
+            DefenderWasVeteran = defender.IsVeteran
         };
 
         var random = new Random();
@@ -2007,7 +2036,9 @@ public class Game
         if (round.AttackerScore > round.DefenderScore)
         {
             int damage = Math.Max(1, (round.AttackerScore - round.DefenderScore) / 10);
+            int lifeBefore = structure.Life;
             structure.Life = Math.Max(0, structure.Life - damage);
+            result.DamageDealt = lifeBefore - structure.Life;
             structure.LastAttackedTurn = TurnNumber; // suppress healing for this turn and next
             round.AttackerWon = true;
         }

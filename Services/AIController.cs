@@ -127,12 +127,12 @@ namespace EmpireGame
             {
                 if (miner.Position.X < 0 || miner.MovementPoints <= 0) continue;
                 var tile = game.Map.GetTile(miner.Position);
-                if (ResourceRegistry.IsMineable(tile.Resource) && tile.Structure == null)
+                if (CanMine(tile.Resource, aiPlayer) && tile.Structure == null)
                 {
                     game.BuildMine(miner, aiPlayer);
                     continue;
                 }
-                var target = FindNearestUnminedResource(miner.Position);
+                var target = FindNearestUnminedResource(miner.Position, aiPlayer);
                 if (target != null) MoveToward(miner, target.Value, aiPlayer);
             }
         }
@@ -429,7 +429,54 @@ namespace EmpireGame
                     unit.Position = pos;
                     game.Map.GetTile(pos).Units.Add(unit);
                 }
+
+                // Aircraft and ships are stored in their own lists, and nothing used to
+                // take them out: everything the AI built for the air or the sea sat in
+                // the hangar or shipyard for the whole game.
+                List<AirUnit> airport = (s as Base)?.Airport ?? (s as City)?.Airport;
+                foreach (var plane in airport.ToList())
+                {
+                    var pos = game.FindAdjacentEmptyTile(s.Position, plane);
+                    if (pos.X == -1) break; // no room to take off — try again next turn
+
+                    airport.Remove(plane);
+                    plane.HomeBaseId = -1;       // airborne: burns fuel from here on
+                    plane.Fuel = plane.MaxFuel;
+                    plane.Position = pos;
+                    game.Map.GetTile(pos).Units.Add(plane);
+                }
+
+                if (s is Base navalBase)
+                {
+                    foreach (var ship in navalBase.Shipyard.ToList())
+                    {
+                        // Terrain-aware: only an adjacent water tile will do
+                        var pos = game.FindAdjacentEmptyTile(s.Position, ship);
+                        if (pos.X == -1) break;
+
+                        navalBase.Shipyard.Remove(ship);
+                        ship.Position = pos;
+                        game.Map.GetTile(pos).Units.Add(ship);
+                    }
+                }
             }
+        }
+
+        // Puts an aircraft standing on a friendly base/city tile into its airport and
+        // refuels it. Mirrors the player's Land command; false when the airport is full.
+        private bool TryLandAircraft(AirUnit airUnit, Structure s)
+        {
+            List<AirUnit> airport = (s as Base)?.Airport ?? (s as City)?.Airport;
+            int capacity = s is Base ? Base.MAX_AIRPORT_CAPACITY : City.MAX_AIRPORT_CAPACITY;
+            if (airport == null || airport.Count >= capacity) return false;
+
+            game.Map.GetTile(airUnit.Position).Units.Remove(airUnit);
+            airport.Add(airUnit);
+            airUnit.HomeBaseId = s.StructureId;
+            airUnit.Fuel = airUnit.MaxFuel;
+            airUnit.MovementPoints = 0;
+            airUnit.Position = new TilePosition(-1, -1); // stored units are off-map
+            return true;
         }
 
         // ─── Land unit: personality-driven priority list ──────────────────────────
@@ -443,6 +490,7 @@ namespace EmpireGame
                 && standingTile.Structure.Life > 0)
             {
                 var result = game.AttackStructure(unit, standingTile.Structure);
+                QueueStructureHitForPlayer(result);
                 unit.MovementPoints = 0;
                 if (standingTile.Structure.Life <= 0)
                 {
@@ -689,7 +737,10 @@ namespace EmpireGame
                 if (sapper.MovementPoints <= 0) continue;
 
                 // Priority 1: Build a base if below expansion target and location is safe
-                if (currentBases < baseTarget && sapper.CanBuildBaseAt(sapper.Position, game.Map) && IsSafeLocation(sapper.Position, aiPlayer))
+                // Spacing applies here too: without it the sapper built on the tile it was
+                // deployed to, right beside the structure that produced it.
+                if (currentBases < baseTarget && sapper.CanBuildBaseAt(sapper.Position, game.Map)
+                    && !IsTooCloseToOwnedSite(sapper.Position) && IsSafeLocation(sapper.Position, aiPlayer))
                 {
                     sapper.StartBuildingBase(sapper.Position);
                     messageCallback?.Invoke($"🏗️ {aiPlayer.Name}'s Sapper began building a base.", MessageType.Info);
@@ -741,7 +792,7 @@ namespace EmpireGame
                     var check = new TilePosition(pos.X + dx, pos.Y + dy);
                     if (!game.Map.IsValidPosition(check)) continue;
                     var tile = game.Map.GetTile(check);
-                    if (tile.Units.Any(u => u.OwnerId != aiPlayer.PlayerId && !(u is Spy spy2 && !spy2.IsRevealed)))
+                    if (tile.Units.Any(u => u.OwnerId != aiPlayer.PlayerId && !(u is Satellite) && !(u is Spy spy2 && !spy2.IsRevealed)))
                         return false;
                 }
             return true;
@@ -852,7 +903,7 @@ namespace EmpireGame
                         var pos = new TilePosition(s.Position.X + dx, s.Position.Y + dy);
                         if (!game.Map.IsValidPosition(pos)) continue;
                         var tile = game.Map.GetTile(pos);
-                        if (tile.Units.Any(u => u.OwnerId != aiPlayer.PlayerId && !(u is Spy sp && !sp.IsRevealed)))
+                        if (tile.Units.Any(u => u.OwnerId != aiPlayer.PlayerId && !(u is Satellite) && !(u is Spy sp && !sp.IsRevealed)))
                             return true;
                     }
             }
@@ -906,7 +957,7 @@ namespace EmpireGame
                         var pos = new TilePosition(s.Position.X + dx, s.Position.Y + dy);
                         if (!game.Map.IsValidPosition(pos)) continue;
                         var tile = game.Map.GetTile(pos);
-                        if (tile.Units.Any(u => u.OwnerId != aiPlayer.PlayerId && !(u is Spy sp && !sp.IsRevealed)))
+                        if (tile.Units.Any(u => u.OwnerId != aiPlayer.PlayerId && !(u is Satellite) && !(u is Spy sp && !sp.IsRevealed)))
                         {
                             int d = Math.Abs(dx) + Math.Abs(dy);
                             if (d < minThreat) { minThreat = d; nearest = s; }
@@ -925,7 +976,7 @@ namespace EmpireGame
                     var pos = new TilePosition(unit.Position.X + dx, unit.Position.Y + dy);
                     if (!game.Map.IsValidPosition(pos)) continue;
                     var tile = game.Map.GetTile(pos);
-                    var enemy = tile.Units.FirstOrDefault(u => u.OwnerId != aiPlayer.PlayerId && !(u is Spy sp && !sp.IsRevealed));
+                    var enemy = tile.Units.FirstOrDefault(u => u.OwnerId != aiPlayer.PlayerId && !(u is Satellite) && !(u is Spy sp && !sp.IsRevealed));
                     if (enemy != null) return enemy;
                 }
             return null;
@@ -1149,7 +1200,10 @@ namespace EmpireGame
             foreach (var tile in tiles)
             {
                 if (!IsVisible(tile.Position, aiPlayer)) continue;
+                // Satellites orbit above the battlefield: only an ASAT can touch them, the
+                // same rule the player's attack path applies.
                 var enemy = tile.Units.FirstOrDefault(u => u.OwnerId != aiPlayer.PlayerId &&
+                                                            !(u is Satellite) &&
                                                             !(u is Spy sp && !sp.IsRevealed));
                 if (enemy != null) return enemy;
             }
@@ -1223,7 +1277,9 @@ namespace EmpireGame
                     && defenderTile.Structure.OwnerId != attacker.OwnerId
                     && defenderTile.Structure.Life > 0;
 
-                if (!structureStillStanding)
+                // A winner only takes the tile if it can exist there: an army that sank a
+                // ship from the shore used to be moved onto the water.
+                if (!structureStillStanding && defenderTile.CanUnitEnter(attacker))
                 {
                     // Advance into the defender's tile
                     oldTile.Units.Remove(attacker);
@@ -1280,6 +1336,16 @@ namespace EmpireGame
             if (attacker.Life > 0) attacker.MovementPoints = 0;
         }
 
+        // An AI attack on a human player's structure used to be a line in the message log and
+        // nothing else. Queue it with the unit-combat replays; the window shows it as a hit
+        // on the map when the AI turns are over.
+        private void QueueStructureHitForPlayer(CombatResult result)
+        {
+            var owner = game.Players.FirstOrDefault(p => p.PlayerId == result.DefendingStructure?.OwnerId);
+            if (owner != null && !owner.IsAI)
+                game.PendingCombatReplays.Enqueue(result);
+        }
+
         // ─── Movement ────────────────────────────────────────────────────────────
         private void MoveToward(Unit unit, TilePosition target, Player aiPlayer)
         {
@@ -1301,6 +1367,7 @@ namespace EmpireGame
                     nextTile.Structure.Life > 0)
                 {
                     var result = game.AttackStructure(unit, nextTile.Structure);
+                    QueueStructureHitForPlayer(result);
                     string unitOwnerName  = game.Players.FirstOrDefault(p => p.PlayerId == unit.OwnerId)?.Name ?? "Unknown";
                     string sOwnerName     = game.Players.FirstOrDefault(p => p.PlayerId == nextTile.Structure.OwnerId)?.Name ?? "Unknown";
 
@@ -1317,10 +1384,12 @@ namespace EmpireGame
 
                 // Stop before engaging enemy units (ExecuteCombat handles it)
                 var enemy = nextTile.Units.FirstOrDefault(u => u.OwnerId != unit.OwnerId &&
+                                                               !(u is Satellite) &&
                                                                !(u is Spy sp && !sp.IsRevealed));
                 if (enemy != null) { ExecuteCombat(unit, enemy, aiPlayer); movementLeft = 0; break; }
 
-                bool friendly = nextTile.Units.Any(u => u.OwnerId == unit.OwnerId);
+                // A satellite overhead (the AI's own included) does not occupy the tile
+                bool friendly = nextTile.Units.Any(u => u.OwnerId == unit.OwnerId && !(u is Satellite));
                 if (friendly) break;
 
                 var oldTile = game.Map.GetTile(unit.Position);
@@ -1392,11 +1461,21 @@ namespace EmpireGame
             int nearestD = int.MaxValue;
             foreach (var s in aiPlayer.Structures)
             {
-                if (!(s is Base)) continue;
+                // Cities have airports too, and an AI that still holds only its starting
+                // city has no Base to return to.
+                if (!(s is Base || s is City)) continue;
                 int d = Math.Abs(airUnit.Position.X - s.Position.X) + Math.Abs(airUnit.Position.Y - s.Position.Y);
                 if (d < nearestD) { nearestD = d; nearest = s; }
             }
-            if (nearest != null) MoveToward(airUnit, nearest.Position, aiPlayer);
+            if (nearest == null) return;
+
+            if (!airUnit.Position.Equals(nearest.Position))
+                MoveToward(airUnit, nearest.Position, aiPlayer);
+
+            // Arriving over the base is not landing: without this the aircraft circled
+            // until its fuel ran out. A full airport leaves it circling to retry.
+            if (airUnit.Life > 0 && airUnit.Position.Equals(nearest.Position))
+                TryLandAircraft(airUnit, nearest);
         }
 
         private void Patrol(AirUnit unit) => RandomMove(unit);
@@ -1410,7 +1489,7 @@ namespace EmpireGame
             var target = new TilePosition(unit.Position.X + dx[dir], unit.Position.Y + dy[dir]);
             if (!game.Map.IsValidPosition(target)) return;
             var tile = game.Map.GetTile(target);
-            if (tile.CanUnitEnter(unit) && tile.Units.Count == 0 && tile.MovementCost <= unit.MovementPoints)
+            if (tile.CanUnitEnter(unit) && !tile.Units.Any(u => !(u is Satellite)) && tile.MovementCost <= unit.MovementPoints)
             {
                 game.Map.GetTile(unit.Position).Units.Remove(unit);
                 unit.Position = target;
@@ -1436,14 +1515,19 @@ namespace EmpireGame
             return null;
         }
 
-        private TilePosition? FindNearestUnminedResource(TilePosition from)
+        // Uranium needs the High Technology upgrade, for the AI as for the player.
+        private static bool CanMine(ResourceType resource, Player player) =>
+            ResourceRegistry.IsMineable(resource) &&
+            (resource != ResourceType.Uranium || player.HasHighTechnology);
+
+        private TilePosition? FindNearestUnminedResource(TilePosition from, Player aiPlayer)
         {
             TilePosition? best = null; int bestD = int.MaxValue;
             for (int x = 0; x < game.Map.Width; x++)
                 for (int y = 0; y < game.Map.Height; y++)
                 {
                     var t = game.Map.GetTile(new TilePosition(x, y));
-                    if (ResourceRegistry.IsMineable(t.Resource) && t.Structure == null)
+                    if (CanMine(t.Resource, aiPlayer) && t.Structure == null)
                     {
                         int d = Math.Abs(x - from.X) + Math.Abs(y - from.Y);
                         if (d < bestD) { bestD = d; best = new TilePosition(x, y); }
@@ -1452,21 +1536,36 @@ namespace EmpireGame
             return best;
         }
 
+        // Minimum Manhattan distance between a new base and any existing base or city
+        private const int MinBaseSpacing = 12;
+        // How far (in tiles, any direction) a sapper will look for a site
+        private const int BaseSiteSearchRadius = 30;
+
+        private bool IsTooCloseToOwnedSite(TilePosition pos) =>
+            game.Players.SelectMany(p => p.Structures.Where(s => s is Base || s is City))
+                .Any(s => Math.Abs(pos.X - s.Position.X) + Math.Abs(pos.Y - s.Position.Y) < MinBaseSpacing);
+
         private TilePosition FindGoodBaseLocation(Player aiPlayer, Sapper sapper)
         {
             var candidates = new List<(TilePosition pos, int score)>();
 
-            for (int x = 0; x < game.Map.Width; x++)
-                for (int y = 0; y < game.Map.Height; y++)
+            int minX = Math.Max(0, sapper.Position.X - BaseSiteSearchRadius);
+            int maxX = Math.Min(game.Map.Width - 1, sapper.Position.X + BaseSiteSearchRadius);
+            int minY = Math.Max(0, sapper.Position.Y - BaseSiteSearchRadius);
+            int maxY = Math.Min(game.Map.Height - 1, sapper.Position.Y + BaseSiteSearchRadius);
+
+            for (int x = minX; x <= maxX; x++)
+                for (int y = minY; y <= maxY; y++)
                 {
                     var pos = new TilePosition(x, y);
-                    if (!sapper.CanBuildBaseAt(pos, game.Map)) continue;
+                    // Judge the SITE here, not whether the sapper can build on it right
+                    // now. Sapper.CanBuildBaseAt also requires the sapper to be within one
+                    // tile, which rejected every tile it would have had to walk to.
                     var tile = game.Map.GetTile(pos);
+                    if (tile.Structure != null) continue;
                     if (tile.Terrain == TerrainType.Ocean || tile.Terrain == TerrainType.CoastalWater) continue;
 
-                    bool tooClose = game.Players.SelectMany(p => p.Structures.Where(s => s is Base))
-                                        .Any(s => Math.Abs(pos.X - s.Position.X) + Math.Abs(pos.Y - s.Position.Y) < 12);
-                    if (tooClose) continue;
+                    if (IsTooCloseToOwnedSite(pos)) continue;
 
                     // Score: friendly tiles nearby + resource tiles nearby (for Buildup)
                     int friendlyScore = 0, resourceScore = 0;
@@ -1481,14 +1580,28 @@ namespace EmpireGame
                         }
 
                     int score = friendlyScore + (playstyle == AIPlaystyle.Buildup ? resourceScore * 3 : resourceScore);
-                    if (score > 5) candidates.Add((pos, score));
+                    candidates.Add((pos, score));
                 }
 
             if (candidates.Count == 0) return new TilePosition(-1, -1);
-            // Best score + closest
-            return candidates.OrderByDescending(c => c.score)
-                             .ThenBy(c => Math.Abs(c.pos.X - sapper.Position.X) + Math.Abs(c.pos.Y - sapper.Position.Y))
-                             .First().pos;
+
+            // Prefer sites in or near the AI's own territory or resources (score > 5).
+            // When none qualifies, take the best of the rest rather than give up: with
+            // the spacing rule now enforced, giving up would mean never expanding.
+            var preferred = candidates.Where(c => c.score > 5).ToList();
+            if (preferred.Count > 0) candidates = preferred;
+
+            // Best score + closest — but only a site the sapper can actually walk to.
+            // A site across water would otherwise be chosen every turn and never reached.
+            foreach (var candidate in candidates
+                         .OrderByDescending(c => c.score)
+                         .ThenBy(c => Math.Abs(c.pos.X - sapper.Position.X) + Math.Abs(c.pos.Y - sapper.Position.Y))
+                         .Take(8))
+            {
+                if (game.Map.FindPath(sapper.Position, candidate.pos, sapper).Count > 1)
+                    return candidate.pos;
+            }
+            return new TilePosition(-1, -1);
         }
 
         private TilePosition FindBridgeBuildLocation(Player aiPlayer, Sapper sapper)

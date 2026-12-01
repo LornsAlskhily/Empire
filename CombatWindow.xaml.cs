@@ -7,11 +7,22 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
-using System.Windows.Threading;
 
 namespace EmpireGame
 {
+    /// <summary>
+    /// Plays back a fight that <see cref="Game.CalculateCombat"/> has already resolved.
+    /// </summary>
+    /// <remarks>
+    /// The presentation is graphical - life as pips, each round's scores as opposing bars, the
+    /// units lunging and recoiling - but the contract with the callers is unchanged and must stay
+    /// so: the constructor rewinds both units' Life to their pre-fight values; the shown rounds
+    /// re-apply it; on a retreat that stands, AttackerRetreated is true, AttackerWon/DefenderWon
+    /// are cleared and veteran status is restored; and Life is left at whatever the last shown
+    /// round produced, because MainWindow reads it afterwards.
+    /// </remarks>
     public partial class CombatWindow : Window
     {
         private CombatResult combatResult;
@@ -19,25 +30,23 @@ namespace EmpireGame
         private int currentRoundIndex = 0;
         private bool skipAnimation = false;
         private bool allowEscape = true;
-        private int animationSpeed = 2000; // Default 2 seconds per round
-        private DispatcherTimer rollingTimer;
-        private Random random = new Random();
         private bool combatComplete = false;
 
-        public bool AttackerRetreated { get; private set; }
+        private readonly int attackerMaxLife;
+        private readonly int defenderMaxLife;
 
-        // Player color mapping
-        private static readonly Color[] PlayerColors = new Color[]
-        {
-            Color.FromRgb(0, 120, 255),      // Player 0 - Blue
-            Color.FromRgb(255, 60, 60),      // Player 1 - Red
-            Color.FromRgb(60, 255, 60),      // Player 2 - Green
-            Color.FromRgb(255, 255, 60),     // Player 3 - Yellow
-            Color.FromRgb(255, 140, 0),      // Player 4 - Orange
-            Color.FromRgb(160, 60, 255),     // Player 5 - Purple
-            Color.FromRgb(0, 255, 255),      // Player 6 - Cyan
-            Color.FromRgb(255, 180, 200)     // Player 7 - Pink
-        };
+        private const double ScoreBarWidth = 210;
+        private const double LungeDistance = 34;
+
+        private static readonly Color PipAlive = Color.FromRgb(50, 220, 90);
+        private static readonly Color PipLow = Color.FromRgb(255, 170, 40);
+        private static readonly Color PipLost = Color.FromRgb(52, 60, 78);
+        private static readonly Color PipHit = Color.FromRgb(255, 70, 60);
+        private static readonly Color ScoreNeutral = Color.FromRgb(91, 200, 255);
+        private static readonly Color ScoreWinner = Color.FromRgb(255, 212, 59);
+        private static readonly Color ScoreLoser = Color.FromRgb(90, 104, 128);
+
+        public bool AttackerRetreated { get; private set; }
 
         public CombatWindow(CombatResult result, List<Player> players, bool allowRetreat = true)
         {
@@ -54,10 +63,16 @@ namespace EmpireGame
             if (combatResult.Defender != null)
                 combatResult.Defender.Life = combatResult.DefenderInitialLife;
 
+            attackerMaxLife = Math.Max(1, Math.Max(combatResult.Attacker.MaxLife, combatResult.AttackerInitialLife));
+            defenderMaxLife = combatResult.Defender == null ? 1
+                : Math.Max(1, Math.Max(combatResult.Defender.MaxLife, combatResult.DefenderInitialLife));
+
             // Load unit icons
-            LoadUnitIcon(AttackerIcon, combatResult.Attacker);
+            // Use the pre-fight veteran state: the winner has already been promoted by
+            // CalculateCombat, and its veteran icon gave the result away in round 1.
+            LoadUnitIcon(AttackerIcon, combatResult.Attacker, combatResult.AttackerWasVeteran);
             if (combatResult.Defender != null)
-                LoadUnitIcon(DefenderIcon, combatResult.Defender);
+                LoadUnitIcon(DefenderIcon, combatResult.Defender, combatResult.DefenderWasVeteran);
 
             // Set up initial display with player identification
             AttackerName.Text = $"{GetPlayerName(combatResult.Attacker.OwnerId)} {combatResult.Attacker.GetName()}";
@@ -75,6 +90,8 @@ namespace EmpireGame
             // Color code attacker name
             AttackerName.Foreground = new SolidColorBrush(GetPlayerColor(combatResult.Attacker.OwnerId));
 
+            BuildPips(AttackerLifePips, attackerMaxLife);
+            BuildPips(DefenderLifePips, defenderMaxLife);
             UpdateLifeDisplay(false); // Initial display without animation
 
             // Start combat animation
@@ -85,26 +102,24 @@ namespace EmpireGame
             };
         }
 
-        private void LoadUnitIcon(Image imageControl, Unit unit)
+        private void LoadUnitIcon(Image imageControl, Unit unit, bool isVeteran)
         {
             try
             {
                 string appDirectory = AppDomain.CurrentDomain.BaseDirectory;
                 string iconBasePath = Path.Combine(appDirectory, "Resources\\Empire_Icons");
-                
-                // Determine if veteran
-                string folder = unit.IsVeteran ? "Veteran" : "Units";
-                
-                // Map unit type to icon file name
+
+                // Same name mapping as the map, so a Tanker or Transport gets the picture it
+                // has there instead of a blank circle. Satellites use their own type name.
                 string unitTypeName = unit.GetType().Name;
-                string iconFileName = unitTypeName;
-                
-                // Handle special cases
-                if (unitTypeName == "Carrier")
-                    iconFileName = "AircraftCarrier";
-                
-                string iconPath = Path.Combine(iconBasePath, folder, $"{iconFileName}.png");
-                
+                if (!MapRenderer.IconFileNameMap.TryGetValue(unitTypeName, out string iconFileName))
+                    iconFileName = unit is ASATSatellite ? "OrbitingSatellite" : unitTypeName;
+
+                // Not every unit has a veteran picture; fall back to the regular one
+                string iconPath = Path.Combine(iconBasePath, isVeteran ? "Veteran" : "Units", $"{iconFileName}.png");
+                if (!File.Exists(iconPath))
+                    iconPath = Path.Combine(iconBasePath, "Units", $"{iconFileName}.png");
+
                 if (File.Exists(iconPath))
                 {
                     BitmapImage bitmap = new BitmapImage();
@@ -131,81 +146,133 @@ namespace EmpireGame
 
         private Color GetPlayerColor(int playerId)
         {
-            if (playerId >= 0 && playerId < PlayerColors.Length)
-                return PlayerColors[playerId];
-            return Colors.White;
+            Color color = MapRenderer.PlayerColor(playerId);
+            return color == Colors.Gray ? Colors.White : color;
+        }
+
+        // ───────────────────────── life pips ─────────────────────────
+
+        private static void BuildPips(StackPanel panel, int maxLife)
+        {
+            panel.Children.Clear();
+            double width = Math.Max(4, Math.Min(16, Math.Floor(196.0 / maxLife) - 3));
+            for (int i = 0; i < maxLife; i++)
+            {
+                panel.Children.Add(new Border
+                {
+                    Width = width,
+                    Height = 16,
+                    CornerRadius = new CornerRadius(3),
+                    Margin = new Thickness(1.5, 0, 1.5, 0),
+                    Background = new SolidColorBrush(PipLost),
+                    Tag = false   // lit?
+                });
+            }
+        }
+
+        private static void SetPips(StackPanel panel, int life, int maxLife, bool animate)
+        {
+            Color alive = life * 3 <= maxLife ? PipLow : PipAlive;   // a third or less: amber
+            for (int i = 0; i < panel.Children.Count; i++)
+            {
+                var pip = (Border)panel.Children[i];
+                bool lit = i < life;
+                bool wasLit = (bool)pip.Tag;
+                pip.Tag = lit;
+
+                var brush = new SolidColorBrush(lit ? alive : PipLost);
+                pip.Background = brush;
+
+                // A point just lost flashes red before going dark
+                if (animate && wasLit && !lit)
+                    brush.BeginAnimation(SolidColorBrush.ColorProperty,
+                        new ColorAnimation(PipHit, PipLost, TimeSpan.FromMilliseconds(550)));
+            }
         }
 
         private void UpdateLifeDisplay(bool animate)
         {
-            string attackerLifeText = $"Life: {combatResult.Attacker.Life}";
-            string defenderLifeText = $"Life: {combatResult.Defender.Life}";
+            int attackerLife = Math.Max(0, combatResult.Attacker.Life);
+            int defenderLife = Math.Max(0, combatResult.Defender.Life);
 
+            SetPips(AttackerLifePips, attackerLife, attackerMaxLife, animate);
+            SetPips(DefenderLifePips, defenderLife, defenderMaxLife, animate);
+            AttackerLife.Text = $"{attackerLife} / {attackerMaxLife}";
+            DefenderLife.Text = $"{defenderLife} / {defenderMaxLife}";
+        }
+
+        // ───────────────────────── round animation ─────────────────────────
+
+        private static void SetBar(Border bar, double width, Color color, bool animate)
+        {
+            bar.Background = new SolidColorBrush(color);
             if (animate)
             {
-                // Animate attacker life change
-                AnimateLifeChange(AttackerLife, AttackerLifeOld, attackerLifeText);
-                
-                // Animate defender life change
-                AnimateLifeChange(DefenderLife, DefenderLifeOld, defenderLifeText);
+                bar.BeginAnimation(WidthProperty, new DoubleAnimation(0, width, TimeSpan.FromMilliseconds(420))
+                {
+                    EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
+                });
             }
             else
             {
-                AttackerLife.Text = attackerLifeText;
-                DefenderLife.Text = defenderLifeText;
+                bar.BeginAnimation(WidthProperty, null);
+                bar.Width = width;
             }
-
-            // Color code based on life
-            AttackerLife.Foreground = combatResult.Attacker.Life > 0 ? Brushes.LimeGreen : Brushes.Red;
-            DefenderLife.Foreground = combatResult.Defender.Life > 0 ? Brushes.LimeGreen : Brushes.Red;
         }
 
-        private void AnimateLifeChange(TextBlock newLifeBlock, TextBlock oldLifeBlock, string newText)
+        // Both bars share one scale, so the longer bar is the higher score.
+        private void ShowScores(CombatRound round, bool animate)
         {
-            // Only animate if the text is actually changing
-            if (newLifeBlock.Text == newText)
-                return;
+            bool defenderRolls = round.DefenderRoll != 0 || round.DefenderScore != 0;
+            double attacker = Math.Max(0, round.AttackerScore);
+            double defender = defenderRolls ? Math.Max(0, round.DefenderScore) : 0;
+            double scale = Math.Max(1, Math.Max(attacker, defender));
 
-            // Copy current text to old block
-            oldLifeBlock.Text = newLifeBlock.Text;
-            oldLifeBlock.Foreground = newLifeBlock.Foreground;
-            oldLifeBlock.Opacity = 1;
+            SetBar(AttackerScoreBar, ScoreBarWidth * attacker / scale, ScoreNeutral, animate);
+            SetBar(DefenderScoreBar, ScoreBarWidth * defender / scale, ScoreNeutral, animate);
+            AttackerRoll.Text = round.AttackerScore.ToString();
+            DefenderRoll.Text = defenderRolls ? round.DefenderScore.ToString() : "—";
+            AttackerRoll.Foreground = DefenderRoll.Foreground = new SolidColorBrush(ScoreNeutral);
+        }
 
-            // Set new text
-            newLifeBlock.Text = newText;
-            newLifeBlock.Opacity = 0;
+        private void ClearScores()
+        {
+            SetBar(AttackerScoreBar, 0, ScoreNeutral, false);
+            SetBar(DefenderScoreBar, 0, ScoreNeutral, false);
+            AttackerRoll.Text = "";
+            DefenderRoll.Text = "";
+        }
 
-            // Animate old text dropping down and fading out
-            TranslateTransform oldTransform = new TranslateTransform();
-            oldLifeBlock.RenderTransform = oldTransform;
+        private void MarkRoundWinner(CombatRound round)
+        {
+            Color attacker = round.Tie ? ScoreNeutral : round.AttackerWon ? ScoreWinner : ScoreLoser;
+            Color defender = round.Tie ? ScoreNeutral : round.AttackerWon ? ScoreLoser : ScoreWinner;
+            AttackerScoreBar.Background = new SolidColorBrush(attacker);
+            DefenderScoreBar.Background = new SolidColorBrush(defender);
+            AttackerRoll.Foreground = new SolidColorBrush(attacker);
+            DefenderRoll.Foreground = new SolidColorBrush(defender);
+        }
 
-            DoubleAnimation dropAnimation = new DoubleAnimation
+        // The unit darts toward its opponent and back.
+        private static void Lunge(TranslateTransform shift, double distance)
+        {
+            shift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(0, distance, TimeSpan.FromMilliseconds(130))
             {
-                From = 0,
-                To = 30,
-                Duration = TimeSpan.FromMilliseconds(400),
-                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseIn }
-            };
+                AutoReverse = true,
+                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
+            });
+        }
 
-            DoubleAnimation fadeOutAnimation = new DoubleAnimation
-            {
-                From = 1,
-                To = 0,
-                Duration = TimeSpan.FromMilliseconds(400)
-            };
+        // The unit that lost the round flashes red and shudders.
+        private static void Recoil(TranslateTransform shift, UIElement flash)
+        {
+            flash.BeginAnimation(OpacityProperty, new DoubleAnimation(0.7, 0, TimeSpan.FromMilliseconds(380)));
 
-            // Animate new text fading in
-            DoubleAnimation fadeInAnimation = new DoubleAnimation
-            {
-                From = 0,
-                To = 1,
-                Duration = TimeSpan.FromMilliseconds(400),
-                BeginTime = TimeSpan.FromMilliseconds(100)
-            };
-
-            oldTransform.BeginAnimation(TranslateTransform.YProperty, dropAnimation);
-            oldLifeBlock.BeginAnimation(OpacityProperty, fadeOutAnimation);
-            newLifeBlock.BeginAnimation(OpacityProperty, fadeInAnimation);
+            var shake = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(320) };
+            double[] offsets = { -9, 9, -6, 6, -3, 0 };
+            for (int i = 0; i < offsets.Length; i++)
+                shake.KeyFrames.Add(new LinearDoubleKeyFrame(offsets[i], KeyTime.FromPercent((i + 1) / (double)offsets.Length)));
+            shift.BeginAnimation(TranslateTransform.XProperty, shake);
         }
 
         private async Task PlayCombat()
@@ -232,34 +299,40 @@ namespace EmpireGame
 
                 // Clear previous round result
                 RoundResult.Text = "";
+                ClearScores();
 
-                // Animate rolling numbers
-                await AnimateRolling();
+                // The clash: the attacker always strikes; the defender strikes back unless
+                // it cannot answer this round (ranged artillery, a supply-disrupting sapper).
+                bool defenderRolls = round.DefenderRoll != 0 || round.DefenderScore != 0;
+                Lunge(AttackerShift, LungeDistance);
+                if (defenderRolls) Lunge(DefenderShift, -LungeDistance);
+                await Task.Delay(skipAnimation ? 60 : 280);
 
-                // Show final scores
-                AttackerRoll.Text = round.AttackerScore.ToString();
-                DefenderRoll.Text = round.DefenderScore.ToString();
-
-                await Task.Delay(skipAnimation ? 100 : 800);
+                // The scores fill in
+                ShowScores(round, animate: !skipAnimation);
+                await Task.Delay(skipAnimation ? 60 : 520);
 
                 // Show result
+                MarkRoundWinner(round);
                 if (round.Tie)
                 {
                     RoundResult.Text = "TIE! Both units take damage!";
                     RoundResult.Foreground = Brushes.Orange;
+                    Recoil(AttackerShift, AttackerHitFlash);
+                    Recoil(DefenderShift, DefenderHitFlash);
                 }
                 else if (round.AttackerWon)
                 {
                     RoundResult.Text = $"{GetPlayerName(combatResult.Attacker.OwnerId)} {combatResult.Attacker.GetName()} wins this round!";
                     RoundResult.Foreground = new SolidColorBrush(GetPlayerColor(combatResult.Attacker.OwnerId));
+                    Recoil(DefenderShift, DefenderHitFlash);
                 }
                 else
                 {
                     RoundResult.Text = $"{GetPlayerName(combatResult.Defender.OwnerId)} {combatResult.Defender.GetName()} wins this round!";
                     RoundResult.Foreground = new SolidColorBrush(GetPlayerColor(combatResult.Defender.OwnerId));
+                    Recoil(AttackerShift, AttackerHitFlash);
                 }
-
-                await Task.Delay(skipAnimation ? 100 : 800);
 
                 // Update life values with animation
                 combatResult.Attacker.Life = round.AttackerLifeAfter;
@@ -267,7 +340,7 @@ namespace EmpireGame
                 UpdateLifeDisplay(true); // Animate the life change
 
                 // PAUSE after life changes so user can see what happened
-                await Task.Delay(skipAnimation ? 100 : 1200);
+                await Task.Delay(skipAnimation ? 60 : 950);
 
                 RetreatButton.Visibility = Visibility.Hidden;
                 currentRoundIndex++;
@@ -293,8 +366,18 @@ namespace EmpireGame
                     // or a living attacker based on it.
                     combatResult.AttackerWon = false;
                     combatResult.DefenderWon = false;
+
+                    // Nor does the promotion that verdict carried: nobody won this fight.
+                    combatResult.Attacker.IsVeteran = combatResult.AttackerWasVeteran;
+                    if (combatResult.Defender != null)
+                        combatResult.Defender.IsVeteran = combatResult.DefenderWasVeteran;
                 }
             }
+
+            // Rounds applied while skipping never touched the display: bring the pips up to
+            // the final values (they used to stay at the last animated round).
+            UpdateLifeDisplay(false);
+            if (skipAnimation) ClearScores();
 
             // Show final result
             await ShowFinalResult();
@@ -306,33 +389,53 @@ namespace EmpireGame
             combatResult.Defender.Life = round.DefenderLifeAfter;
         }
 
-        private async Task AnimateRolling()
+        // ───────────────────────── outcome ─────────────────────────
+
+        private void Celebrate(Grid iconHost, System.Windows.Shapes.Ellipse backdrop, Color color)
         {
-            int duration = skipAnimation ? 100 : animationSpeed;
-            int steps = skipAnimation ? 5 : 20;
-            int delayPerStep = duration / steps;
+            backdrop.Stroke = new SolidColorBrush(color);
+            backdrop.StrokeThickness = 3;
+            iconHost.Effect = new DropShadowEffect { Color = color, BlurRadius = 30, ShadowDepth = 0, Opacity = 0.95 };
+        }
 
-            for (int i = 0; i < steps; i++)
+        // A unit earns the veteran banner only by being promoted in THIS fight. It used to be
+        // shown for any veteran that won, including one that had been a veteran for years.
+        private async Task ShowPromotion(Image icon, Unit unit)
+        {
+            await Task.Delay(skipAnimation ? 100 : 500);
+            LoadUnitIcon(icon, unit, isVeteran: true);
+
+            var banner = new TextBlock
             {
-                if (skipAnimation && i > 2)
-                    break;
+                Text = "★ PROMOTED TO VETERAN ★",
+                FontSize = 18,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Brushes.Gold,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Bottom
+            };
 
-                AttackerRoll.Text = random.Next(0, 200).ToString();
-                DefenderRoll.Text = random.Next(0, 200).ToString();
-
-                await Task.Delay(delayPerStep);
+            Grid? rootGrid = (Content is Border border) ? border.Child as Grid : Content as Grid;
+            if (rootGrid != null)
+            {
+                rootGrid.Children.Add(banner);
+                Grid.SetRow(banner, 2);
             }
         }
 
         private async Task ShowFinalResult()
         {
             combatComplete = true;
-            RoundResult.FontSize = 32;
+            RoundResult.FontSize = 30;
 
             // Hide instructions and retreat button, show close button
             SpaceInstruction.Visibility = Visibility.Hidden;
             RetreatButton.Visibility = Visibility.Hidden;
             CloseButton.Visibility = Visibility.Visible;
+
+            // A destroyed unit fades
+            if (combatResult.Attacker.Life <= 0) AttackerIconHost.Opacity = 0.3;
+            if (combatResult.Defender.Life <= 0) DefenderIconHost.Opacity = 0.3;
 
             if (AttackerRetreated)
             {
@@ -341,55 +444,54 @@ namespace EmpireGame
             }
             else if (combatResult.AttackerWon)
             {
+                Color color = GetPlayerColor(combatResult.Attacker.OwnerId);
                 RoundResult.Text = $"{GetPlayerName(combatResult.Attacker.OwnerId)} {combatResult.Attacker.GetName()} WINS!";
-                RoundResult.Foreground = new SolidColorBrush(GetPlayerColor(combatResult.Attacker.OwnerId));
+                RoundResult.Foreground = new SolidColorBrush(color);
+                Celebrate(AttackerIconHost, AttackerBackdrop, color);
 
-                if (combatResult.Attacker.IsVeteran)
-                {
-                    await Task.Delay(500);
-                    TextBlock veteranText = new TextBlock
-                    {
-                        Text = "★ VETERAN ★",
-                        FontSize = 20,
-                        Foreground = Brushes.Gold,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        Margin = new Thickness(0, 10, 0, 0)
-                    };
-
-                    Grid? rootGrid = (Content is Border border) ? border.Child as Grid : Content as Grid;
-                    if (rootGrid != null)
-                    {
-                        rootGrid.Children.Add(veteranText);
-                        Grid.SetRow(veteranText, 2);
-                    }
-                }
+                if (combatResult.Attacker.IsVeteran && !combatResult.AttackerWasVeteran)
+                    await ShowPromotion(AttackerIcon, combatResult.Attacker);
+            }
+            else if (!combatResult.DefenderWon)
+            {
+                // Neither side won: a tie round destroyed both, or a ranged artillery
+                // volley ended with the target still standing. This used to fall into
+                // the branch below and announce the defender as the winner.
+                bool bothDestroyed = combatResult.Attacker.Life <= 0 && combatResult.Defender.Life <= 0;
+                RoundResult.Text = bothDestroyed
+                    ? "Both units destroyed!"
+                    : $"{GetPlayerName(combatResult.Defender.OwnerId)} {combatResult.Defender.GetName()} survives the attack";
+                RoundResult.Foreground = Brushes.Yellow;
             }
             else
             {
+                Color color = GetPlayerColor(combatResult.Defender.OwnerId);
                 RoundResult.Text = $"{GetPlayerName(combatResult.Defender.OwnerId)} {combatResult.Defender.GetName()} WINS!";
-                RoundResult.Foreground = new SolidColorBrush(GetPlayerColor(combatResult.Defender.OwnerId));
+                RoundResult.Foreground = new SolidColorBrush(color);
+                Celebrate(DefenderIconHost, DefenderBackdrop, color);
 
-                if (combatResult.Defender.IsVeteran)
-                {
-                    await Task.Delay(500);
-                    TextBlock veteranText = new TextBlock
-                    {
-                        Text = "★ VETERAN ★",
-                        FontSize = 20,
-                        Foreground = Brushes.Gold,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        Margin = new Thickness(0, 10, 0, 0)
-                    };
-
-                    Grid? rootGrid = (Content is Border border) ? border.Child as Grid : Content as Grid;
-                    if (rootGrid != null)
-                    {
-                        rootGrid.Children.Add(veteranText);
-                        Grid.SetRow(veteranText, 2);
-                    }
-                }
+                if (combatResult.Defender.IsVeteran && !combatResult.DefenderWasVeteran)
+                    await ShowPromotion(DefenderIcon, combatResult.Defender);
             }
         }
+
+        /// <summary>
+        /// Developer aid for the render-preview switch: puts the window into the state it has
+        /// after the given round, with no animation, so a still image can be taken of it.
+        /// </summary>
+        internal void ShowRoundForPreview(int roundIndex)
+        {
+            CombatRound round = combatResult.Rounds[roundIndex];
+            combatResult.Attacker.Life = round.AttackerLifeAfter;
+            combatResult.Defender.Life = round.DefenderLifeAfter;
+            UpdateLifeDisplay(false);
+            ShowScores(round, animate: false);
+            MarkRoundWinner(round);
+            RoundResult.Text = round.Tie ? "TIE! Both units take damage!"
+                : $"{(round.AttackerWon ? AttackerName.Text : DefenderName.Text)} wins this round!";
+            RetreatButton.Visibility = Visibility.Visible;
+        }
+
         private void RetreatButton_Click(object sender, RoutedEventArgs e)
         {
             if (allowEscape && currentRoundIndex > 0 && combatResult.Attacker.Life > 0)

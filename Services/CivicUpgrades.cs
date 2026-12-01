@@ -105,7 +105,7 @@ public static class CivicUpgrades
     {
         // Pass the unit so the terrain check applies — otherwise the conscript can be
         // placed on a water tile next to a coastal city
-        var army = new Army { OwnerId = p.PlayerId, MovementPoints = 0 };
+        var army = new Army { UnitId = game.NextUnitId(), OwnerId = p.PlayerId, MovementPoints = 0 };
         TilePosition pos = game.FindAdjacentEmptyTile(s.Position, army);
         if (pos.X == -1) return null;
         if (!SpendPop(s, CostConscript)) return null;

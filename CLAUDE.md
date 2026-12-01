@@ -11,15 +11,43 @@ dotnet run
 
 Output: `bin\Debug\net8.0-windows\Empire.exe`. No external dependencies beyond the .NET 8.0 SDK. Can also be opened and run from Visual Studio 2022 (F5). There is no automated test suite — changes are verified by building and playing.
 
+A clean build reports roughly 300 warnings, almost all nullable-reference (CS86xx); they are pre-existing, so judge a change by errors and by new warnings in the files touched. `README.md` is out of date on the target framework and the "in progress" list — trust this file and the code. All code is in the `EmpireGame` namespace (`EmpireGame.Services` for some services), not `Empire`.
+
 ## Architecture Overview
 
 Empire Remastered is a turn-based strategy game built with C# / .NET 8.0 and WPF. The rules engine is intentionally deterministic and separated from the display layer. Three layers:
 
-**UI Layer** (`MainWindow.xaml.cs` ~6000 lines, `CombatWindow.xaml.cs`, `StartGameForm.xaml.cs`, etc.) — Handles input, selection state, side-panel updates, and delegates all game rules to the model layer. `MainWindow` owns the game loop: it calls `game.NextTurn()` at end-of-turn, then triggers a re-render.
+**UI Layer** (`MainWindow.xaml.cs` ~6000 lines, `CombatWindow.xaml.cs`, `StartGameForm.xaml.cs`, etc.) — Handles input, selection state, side-panel updates, and delegates all game rules to the model layer. `MainWindow` owns the game loop: it calls `game.NextTurn()` at end-of-turn, runs each AI player through `aiController.ExecuteAITurn(...)` followed by another `NextTurn()`, then triggers a re-render. The separation is not complete: resource placement at game start (including the `ResourceAbundance` factor) and the wiring of `Difficulty` into `game.AIIncomeMultiplier` are done in `MainWindow.xaml.cs`, and automatic orders are stepped from the UI through the async `Game.ProcessAutomaticOrder` so their movement can be animated.
 
 **Game Logic Layer** (`Models/Game.cs` ~2200 lines, `Models/Map.cs`, `Models/Player.cs`) — All game rules live here, entirely decoupled from WPF. `Game.cs` is the central orchestrator: combat resolution, production, resource income, supply lines, sieges, automatic orders, and victory/elimination checks all run through `ProcessTurnMechanics()` once per full round.
 
-**Rendering Layer** (`Services/MapRenderer.cs`) — Converts game state to a `WriteableBitmap` using PNG sprites from `Resources/Empire_Icons/`. Writes directly to an `Image` control in `MainWindow`.
+**Rendering Layer** (`Services/MapRenderer.cs`) — Converts game state to a `WriteableBitmap`, redrawing the whole map on every call through `unsafe` pointers into the back buffer (hence `AllowUnsafeBlocks` in the csproj). Three pieces work together:
+
+- **Terrain is drawn in code, not loaded.** `Services/TerrainTextures.cs` builds, once per tile size, an atlas of a few texture variants per `TerrainType` (plus dimmed copies for explored fog and a dark block for unexplored). `RenderTile` copies a tile's block row by row. Shorelines are composed on demand from each tile's 8-neighbour mask (`MapRenderer.BuildCoastMask`, computed once because terrain never changes after generation) and cached. Do not shade terrain per pixel at render time: the bitmap can be 9600 px square and a full render must stay in single-digit milliseconds.
+- **Sprites are scaled once.** `Services/SpriteCache.cs` scales each PNG to its drawn size with proportions kept; `RenderSprite` blends from that cache. The source images are static and shared across renderers, because every zoom step creates a new `MapRenderer`.
+- **The map canvas has three fixed children** (`MainWindow.EnsureMapLayers`): the bitmap `Image`, `_overlayLayer` (cleared and rebuilt each render: supply lines, mine markers) and `_effectsLayer` (never cleared by a render: flashes, reticle, trails, explosions). Add transient effects to `EffectsLayer`, never straight to `MapCanvas`.
+
+- **Markers are drawn into the bitmap by the renderer**, with the blended, clipped primitives at the bottom of `MapRenderer.cs` (`BlendPixel`, `FillDisc`, `DrawRing`, `DrawLine`, `FillRectBlend`, `FillPolygon`). `DrawMineEmblem` draws mines (they have no sprite) and, for the viewer's own, a red "supply cut" marker. `RenderUnitMarkers` adds a role badge for units that borrow another unit's picture (Tanker, Transport, ASAT), a life bar when damaged, a rest marker for the viewer's own sleeping or sentry units, and stack pips. A tile shows its first non-satellite unit, with any satellite overhead reduced to a corner icon. The selected unit's multi-turn waypoint is the one marker that is an overlay (`MainWindow.RenderWaypointOverlay`), because it changes with selection rather than with the map.
+
+- **Movement is shown by sliding, not by the model.** The model still moves a unit a whole tile at a time. `MainWindow.SlideUnitAsync` renders the map with that unit left out (`RenderMap`'s `hiddenUnit` argument) and moves a WPF copy of its picture (`MapRenderer.GetUnitImage`) across the effects layer; `EndSlide` hands it back to the bitmap. Both manual moves (`AnimateUnitMovement`) and automatic orders use it. Anything that moves a unit visibly should go through it rather than re-rendering per step.
+- **`Services/MapEffects.cs`** plays self-removing effects on the effects layer: `Impact`, `Blast`, `CapturePulse`, `FloatingText`. `MainWindow.ShowStructureHit` uses them for attacks on bases, cities and mines. AI hits on a human player's structure and bombing-run strikes reach it through `Game.PendingCombatReplays`: a result with no `Defender` but a `DefendingStructure` is played on the map instead of in the combat window (`CombatResult.DamageDealt` carries the amount).
+
+**Combat window** (`CombatWindow.xaml(.cs)`) replays a fight already resolved by `Game.CalculateCombat`: life as pips, each round's scores as two opposing bars, lunge and recoil animations. Its contract with callers is fixed and is spelled out in the class comment — in particular the constructor rewinds both units' `Life`, and the callers read `Life`, `AttackerWon`, `DefenderWon` and `AttackerRetreated` afterwards. Change the presentation freely; do not change what those hold when the window closes.
+
+**Start placement** (`MainWindow.PlacePlayerStartingPositions`). Each player is placed near the largest unused land-mass centre only if that keeps a minimum distance from the players already placed; otherwise on the free land tile farthest from all of them (`FindFarthestLandPosition`). Land-mass centres alone are not safe: on a 50×50 map the generator cannot space them, and starts used to land side by side or on the same tile. `Empire.exe --measure-starts <folder>` generates 12 games for every map type, two sizes and three player counts and writes the closest pair of starting cities per case to `starts.txt`; run it after touching map generation or placement.
+
+**Icons and the message log.** Messages and labels throughout the code are still written with a leading emoji (`"💥 Enemy mine destroyed!"`). They are converted at the point of display, not at the ~80 call sites:
+
+- `Themes/Icons.xaml` holds the icon set as `Geometry` resources keyed `Icon.<Name>` (filled shapes on a 24×24 grid). `Services/Glyphs.cs` owns the one table that maps an emoji to an icon name; `Glyphs.TrySplit` strips the emoji and returns the icon. To add an icon, add the geometry and a line in that table.
+- `MessageLog.AddMessage` splits each message into `Text` + `IconKey`, turns `=== Turn N begins ===` into a divider row, and exposes `Items` (an `ObservableCollection`) that the log view binds to once. Messages from `Game.ProductionMessages` go through `MainWindow.AddEngineMessage`, which lets the log infer the type (and so the colour) from the emoji, because the engine queue carries no type.
+- In the info panels, code keeps assigning emoji-prefixed strings to `TextBlock`s; `MainWindow.QueueGlyphPass` (called from `SelectUnit`, `SelectStructure`, `SelectTile`) runs `Glyphs.ApplyToTree` afterwards to swap them for inline icons. Static XAML headers and buttons are converted once in the constructor. Elements inside control templates, and emoji in the middle of a string (build-menu costs), are not converted.
+- List rows in the structure panel are elements built by `MakeUnitRow` / `FillProductionQueue`, not strings. The handlers read those lists by `SelectedIndex` only; keep it that way.
+
+**Checking map drawing without playing:** `bin\Debug\net8.0-windows\Empire.exe --render-preview <folder>` (`Services/RenderPreview.cs`, dispatched from `App.OnStartup`) renders a hand-made sample map with every terrain, a coast, a bridge, all fog levels and a sample of units at 16, 32 and 64 px, writes PNGs plus `timing.txt` (20 full renders of a 100×100 map) a still of the combat window (`combat_window.png`), the icon sheet (`icons.png`) and two stills of the whole main window with a sample log and an info panel open (`window_structure.png`, `window_unit.png`; these start a real small game through `MainWindow`'s internal preview constructor). Stills show layout only, never animation. It exits without showing a window. Add new map features to that sample so they can be inspected the same way. The main window is opened from `App.OnStartup`, not `StartupUri`, so this switch can run without it.
+
+**"Deterministic" means no hidden rules, not reproducible runs.** Every `Random` in the project (combat, AI, map setup) is unseeded and created at its point of use, so a game cannot be replayed from a seed. Verifying a combat or AI change means reasoning about the formula or playing several rounds, not comparing two runs.
+
+**Save and load are not implemented** — the toolbar buttons show a "not yet implemented" dialog, and nothing in the model layer is serializable by design yet.
 
 ## Key Domain Models
 
@@ -39,7 +67,7 @@ Empire Remastered is a turn-based strategy game built with C# / .NET 8.0 and WPF
 
 ## Core Game Systems
 
-**Turn flow**: `Game.NextTurn()` advances the player index; when a full round completes, `ProcessTurnMechanics()` runs: remove destroyed mines → `UpdateSupplyLines()` → `UpdateSiegeStatus()` → per-player (sentry checks, resource income, air fuel burn, movement restore, automatic orders, sapper building, dead-unit cleanup, structure healing, production and populace growth) → rehome-transit orders → `CheckForEliminatedPlayers()`.
+**Turn flow**: `Game.NextTurn()` advances the player index; when a full round completes, `ProcessTurnMechanics()` runs: remove destroyed mines → `UpdateSupplyLines()` → `UpdateSiegeStatus()` → per-player (sentry checks, resource income, air fuel burn, movement restore, automatic orders, sapper building, dead-unit cleanup, structure healing, production and populace growth) → rehome-transit orders → `CheckForEliminatedPlayers()`. AI players receive income scaled by `Game.AIIncomeMultiplier` (0.75–1.5 by difficulty, from `GameSettings.GetAIBonusMultiplier`); that is the only thing difficulty changes in the engine.
 
 **Economy**: Income comes from owned structures and Mines built on resource tiles, but only if a supply line connects the mine to the owner's network. Sappers can disrupt supply lines (a disrupting sapper is immobilized). Connected mines transfer to the victor when their city/base is captured.
 
@@ -57,5 +85,10 @@ Empire Remastered is a turn-based strategy game built with C# / .NET 8.0 and WPF
 
 ## Important Patterns
 
-- `MapRenderer` loads PNG sprites by unit class name convention — new unit types need a matching file in `Resources/Empire_Icons/`.
+- Adding a unit sprite takes three steps, and missing any one fails silently (the unit just draws without a sprite; load results go to `Debug.WriteLine` only):
+  1. Put the PNG in `Resources/Empire_Icons/Units/`, and a veteran variant of the same name in `Resources/Empire_Icons/Veteran/`.
+  2. Add a `<Content ... CopyToOutputDirectory>` entry for each file in `Empire.csproj` — every icon is listed individually and sprites are read from the output folder at run time, not from embedded resources.
+  3. Map the class name to the file name in `MapRenderer.IconFileNameMap`. The map is not one-to-one: `Carrier` → `AircraftCarrier.png`, and `Tanker` and `Transport` borrow the Fighter and PatrolBoat icons. Satellites bypass the map and are loaded by fixed file name.
+  Sprites are drawn with their proportions kept inside the tile, so a wide image (a ship) appears shorter than a square one; that is intended, not a scaling fault.
+- `Services/AIController.cs.bak` is a tracked stale copy that is not compiled. Edit `AIController.cs`; do not update the `.bak`.
 - Fog of war hides resources from the player — when verifying resource/economy behavior at runtime, check the message log rather than the map.
