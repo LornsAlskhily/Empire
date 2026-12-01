@@ -11,6 +11,21 @@
 
     <Window.Resources>
         <local:MessageTypeToColorConverter x:Key="MessageTypeToColorConverter"/>
+        <local:IconKeyToGeometryConverter x:Key="IconKeyToGeometry"/>
+
+        <!-- The number drawn over a progress bar: white with a dark edge, so it reads over
+             both the filled part and the empty track. -->
+        <Style x:Key="BarLabel" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="HorizontalAlignment" Value="Center"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Effect">
+                <Setter.Value>
+                    <DropShadowEffect Color="Black" BlurRadius="3" ShadowDepth="0" Opacity="1"/>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Grid>
@@ -45,12 +60,44 @@
                 <ScrollViewer Grid.Row="2" x:Name="MessageScrollViewer" VerticalScrollBarVisibility="Auto">
                     <ItemsControl x:Name="MessageLogItems">
                         <ItemsControl.ItemTemplate>
+                            <!-- One message: a stripe and an icon in the message's colour, then the
+                                 text. A turn separator is drawn as a ruled heading instead. Font size
+                                 is inherited from MessageLogItems, which the Text Size buttons set. -->
                             <DataTemplate>
-                                <TextBlock Text="{Binding Text}" 
-                                         Foreground="{Binding Type, Converter={StaticResource MessageTypeToColorConverter}}"
-                                         TextWrapping="Wrap" 
-                                         Margin="2"
-                                         FontSize="12"/>
+                                <Grid>
+                                    <Grid x:Name="DividerRow" Visibility="Collapsed" Margin="2,10,2,5">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Grid.Column="0" Height="1" VerticalAlignment="Center" Background="{StaticResource BorderStrongBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Text}" Margin="8,0" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource TextMutedBrush}"/>
+                                        <Border Grid.Column="2" Height="1" VerticalAlignment="Center" Background="{StaticResource BorderStrongBrush}"/>
+                                    </Grid>
+
+                                    <Grid x:Name="MessageRow" Margin="0,1">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="3"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Grid.Column="0" CornerRadius="1.5" Opacity="0.85"
+                                                Background="{Binding Type, Converter={StaticResource MessageTypeToColorConverter}}"/>
+                                        <Path Grid.Column="1" Width="13" Height="13" Stretch="Uniform" Margin="6,3,0,0" VerticalAlignment="Top"
+                                              Data="{Binding IconKey, Converter={StaticResource IconKeyToGeometry}}"
+                                              Fill="{Binding Type, Converter={StaticResource MessageTypeToColorConverter}}"/>
+                                        <TextBlock Grid.Column="2" Text="{Binding Text}" TextWrapping="Wrap" Margin="6,1,2,2"
+                                                   Foreground="{Binding Type, Converter={StaticResource MessageTypeToColorConverter}}"/>
+                                    </Grid>
+                                </Grid>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding IsDivider}" Value="True">
+                                        <Setter TargetName="DividerRow" Property="Visibility" Value="Visible"/>
+                                        <Setter TargetName="MessageRow" Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
@@ -89,6 +136,8 @@
                     </StackPanel>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Button x:Name="ToggleGridButton" Content="Grid" Height="30" Padding="12,0" Margin="0,0,14,0"
+                                Click="ToggleGridButton_Click" ToolTip="Show or hide the tile grid"/>
                         <Button x:Name="ZoomOutButton" Content="-" Width="30" Height="30" Click="ZoomOutButton_Click" Margin="0,0,5,0" Style="{StaticResource StepperButton}"/>
                         <TextBlock x:Name="ZoomLevelText" Text="32px" FontSize="14" Foreground="White" VerticalAlignment="Center" Margin="5,0"/>
                         <Button x:Name="ZoomInButton" Content="+" Width="30" Height="30" Click="ZoomInButton_Click" Margin="5,0,0,0" Style="{StaticResource StepperButton}"/>
@@ -169,7 +218,8 @@
         </Grid>
 
         <!-- RIGHT COLUMN: UNIT/STRUCTURE INFO -->
-        <ScrollViewer Grid.Column="3" VerticalScrollBarVisibility="Auto" Background="{StaticResource BgBrush}">
+        <ScrollViewer Grid.Column="3" VerticalScrollBarVisibility="Auto" Background="{StaticResource BgBrush}"
+                      PreviewMouseDown="SidePanel_PreviewMouseDown" PreviewKeyDown="SidePanel_PreviewKeyDown">
             <StackPanel Margin="10">
                 <!-- Tile Info Panel (for empty tiles and enemy units) -->
                 <Border x:Name="TileInfoPanel" Visibility="Collapsed" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="14" Margin="0,0,0,12">
@@ -201,7 +251,17 @@
                     <StackPanel>
                         <!-- Unit Name -->
                         <TextBlock x:Name="UnitNameText" Text="Unit Name" FontSize="18" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" Margin="0,0,0,5"/>
-                        <TextBlock x:Name="UnitStatsText" Text="Stats" Foreground="LightGray" HorizontalAlignment="Center" Margin="0,0,0,5"/>
+                        <!-- Kept for code that still assigns it; the pips below are what is shown -->
+                        <TextBlock x:Name="UnitStatsText" Text="Stats" Visibility="Collapsed"/>
+                        <Border x:Name="VeteranBadge" Visibility="Collapsed" HorizontalAlignment="Center" CornerRadius="9" Padding="9,2"
+                                Background="#33FFD43B" BorderBrush="#FFD43B" BorderThickness="1" Margin="0,0,0,7">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Data="{StaticResource Icon.Medal}" Fill="#FFD43B" Width="11" Height="11" Stretch="Uniform" VerticalAlignment="Center"/>
+                                <TextBlock Text="VETERAN" FontSize="10" FontWeight="Bold" Foreground="#FFD43B" Margin="5,0,0,0" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+                        <!-- Power and Toughness as rows of pips, built in code -->
+                        <StackPanel x:Name="UnitStatsPanel" HorizontalAlignment="Center" Margin="0,0,0,5"/>
                         <TextBlock x:Name="WaypointText" Visibility="Collapsed" Foreground="Cyan" HorizontalAlignment="Center" Margin="0,0,0,5" FontSize="12"/>
 
                         <!-- Circular Action Control Container -->
@@ -668,14 +728,14 @@
                         <TextBlock Text="Life:" Foreground="White" Margin="0,0,0,2"/>
                         <Grid Margin="0,0,0,10">
                             <ProgressBar x:Name="LifeProgressBar" Height="20" Minimum="0" Maximum="100"/>
-                            <TextBlock x:Name="LifeProgressText" Text="0/0" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="Bold"/>
+                            <TextBlock x:Name="LifeProgressText" Text="0/0" Style="{StaticResource BarLabel}"/>
                         </Grid>
 
                         <!-- Movement Bar -->
                         <TextBlock Text="Movement:" Foreground="White" Margin="0,0,0,2"/>
                         <Grid Margin="0,0,0,10">
                             <ProgressBar x:Name="MovementProgressBar" Height="20" Minimum="0" Maximum="100"/>
-                            <TextBlock x:Name="MovementProgressText" Text="0/0" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="Bold"/>
+                            <TextBlock x:Name="MovementProgressText" Text="0/0" Style="{StaticResource BarLabel}"/>
                         </Grid>
 
                         <!-- Fuel Gauge (Air Units) -->
@@ -683,7 +743,7 @@
                             <TextBlock Text="Fuel:" Foreground="White" Margin="0,0,0,2"/>
                             <Grid Margin="0,0,0,5">
                                 <ProgressBar x:Name="FuelProgressBar" Height="20" Minimum="0" Maximum="100"/>
-                                <TextBlock x:Name="FuelProgressText" Text="0/0" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="Bold"/>
+                                <TextBlock x:Name="FuelProgressText" Text="0/0" Style="{StaticResource BarLabel}"/>
                             </Grid>
                             <TextBlock x:Name="FuelDistanceText" Text="Distance to base: --" Foreground="Cyan" FontSize="11"/>
                             <TextBlock x:Name="FuelWarningText" Text="" Foreground="Red" FontWeight="Bold" TextWrapping="Wrap"/>
@@ -700,7 +760,7 @@
                             <TextBlock x:Name="CarrierCapacityLabel" Text="Capacity:" Foreground="White" Margin="0,0,0,2"/>
                             <Grid Margin="0,0,0,5">
                                 <ProgressBar x:Name="CarrierCapacityBar" Height="20" Minimum="0" Maximum="100"/>
-                                <TextBlock x:Name="CarrierCapacityText" Text="0/0" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="Bold"/>
+                                <TextBlock x:Name="CarrierCapacityText" Text="0/0" Style="{StaticResource BarLabel}"/>
                             </Grid>
                             <ListBox x:Name="CarrierContentsList" Height="80"/>
                         </StackPanel>
@@ -718,7 +778,27 @@
                 <Border x:Name="StructureInfoPanel" Visibility="Collapsed" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="14" Margin="0,0,0,12">
                     <StackPanel>
                         <TextBlock x:Name="StructureNameText" Text="Structure" FontSize="18" FontWeight="Bold" Foreground="White" Margin="0,0,0,5"/>
-                        <TextBlock x:Name="StructureLifeText" Text="Life" Foreground="LightGray" Margin="0,0,0,5"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                            <Border x:Name="StructurePopulationChip" CornerRadius="10" Padding="9,2" Margin="0,0,6,0" ToolTip="Populace"
+                                    Background="{StaticResource SurfaceAltBrush}" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="{StaticResource Icon.People}" Fill="{StaticResource TextBrush}" Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="StructurePopulationText" Text="0" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Border>
+                            <Border x:Name="StructureSiegeChip" Visibility="Collapsed" CornerRadius="10" Padding="9,2"
+                                    Background="#40E5484D" BorderBrush="{StaticResource DangerBrush}" BorderThickness="1"
+                                    ToolTip="Surrounded on all four sides: no resources are earned here">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="{StaticResource Icon.Warning}" Fill="#FF8A8A" Width="12" Height="12" Stretch="Uniform" VerticalAlignment="Center"/>
+                                    <TextBlock Text="UNDER SIEGE" FontSize="11" FontWeight="Bold" Foreground="#FF8A8A" Margin="5,0,0,0" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                        <Grid Margin="0,0,0,6">
+                            <ProgressBar x:Name="StructureLifeBar" Height="20" Minimum="0" Maximum="100"/>
+                            <TextBlock x:Name="StructureLifeText" Text="0/0" Style="{StaticResource BarLabel}"/>
+                        </Grid>
                         <TextBlock x:Name="DefenseBonusText" Text="Defense" Foreground="LightBlue" Margin="0,0,0,10"/>
 
                         <!-- Base/City facilities (hidden for mines) -->
@@ -729,7 +809,7 @@
                         <ListBox x:Name="AirportList" Height="100" Margin="0,0,0,5" SelectionChanged="AirportList_SelectionChanged"/>
                         <WrapPanel Margin="0,0,0,10">
                             <Button x:Name="TakeOffButton" Content="Take Off" Width="80" Margin="2" Click="TakeOffButton_Click"/>
-                            <Button x:Name="AirportBombRunButton" Content="💣 Bomb Run" Width="90" Margin="2" IsEnabled="False" Click="BombingRunButton_Click"/>
+                            <Button x:Name="AirportBombRunButton" Content="💣 Bomb Run" Width="112" Margin="2" IsEnabled="False" Click="BombingRunButton_Click"/>
                             <Button x:Name="RepairAircraftButton" Content="Repair" Width="80" Margin="2" Click="RepairAircraftButton_Click"/>
                         </WrapPanel>
 
@@ -754,12 +834,16 @@
                         <TextBlock x:Name="BarracksCapacityText" Text="Capacity: 0/10" Foreground="White" Margin="0,0,0,5"/>
                         <ListBox x:Name="BarracksList" Height="80" Margin="0,0,0,5" SelectionChanged="BarracksList_SelectionChanged"/>
                         <WrapPanel Margin="0,0,0,10">
-                            <Button x:Name="DeployArmyButton" Content="Deploy Army" Width="100" Margin="2" Click="DeployArmyButton_Click"/>
-                            <Button x:Name="RehomeButton" Content="♻ Rehome Units" Width="120" Margin="2" Click="RehomeButton_Click"/>
+                            <Button x:Name="DeployArmyButton" Content="Deploy Army" Width="112" Margin="2" Click="DeployArmyButton_Click"/>
+                            <Button x:Name="RehomeButton" Content="♻ Rehome Units" Width="142" Margin="2" Click="RehomeButton_Click"/>
                         </WrapPanel>
 
                         <!-- Production Queue -->
                         <TextBlock Text="⚙️ Production Queue" FontSize="14" FontWeight="Bold" Foreground="Yellow" Margin="0,10,0,5"/>
+                        <Grid x:Name="ProductionProgressPanel" Visibility="Collapsed" Margin="0,0,0,6">
+                            <ProgressBar x:Name="ProductionProgressBar" Height="20" Minimum="0" Maximum="100" Foreground="#F5C542"/>
+                            <TextBlock x:Name="ProductionProgressText" Style="{StaticResource BarLabel}"/>
+                        </Grid>
                         <ListBox x:Name="ProductionQueueList" Height="100" Margin="0,0,0,10"/>
 
                         <!-- Build Unit -->

@@ -35,7 +35,7 @@
 
             <!-- Title -->
             <StackPanel Grid.Row="0" HorizontalAlignment="Center" Margin="0,0,0,12">
-                <TextBlock Text="⚔  COMBAT  ⚔" FontSize="30" FontWeight="Bold" HorizontalAlignment="Center">
+                <TextBlock Text="COMBAT" FontSize="30" FontWeight="Bold" HorizontalAlignment="Center">
                     <TextBlock.Foreground>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
                             <GradientStop Color="#FF8A8A" Offset="0"/>
@@ -66,9 +66,12 @@
                 <Border Grid.Column="0" Margin="6,0" Padding="18,16" CornerRadius="14"
                         Background="#14FFFFFF" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <!-- Attacker Icon in circular backdrop -->
-                        <Grid Width="118" Height="118" HorizontalAlignment="Center" Margin="0,0,0,12">
-                            <Ellipse Fill="#1AFFFFFF" Stroke="{StaticResource BorderStrongBrush}" StrokeThickness="1.5"/>
+                        <!-- Icon: slides toward the opponent when striking, shakes and flashes when hit -->
+                        <Grid x:Name="AttackerIconHost" Width="118" Height="118" HorizontalAlignment="Center" Margin="0,0,0,12">
+                            <Grid.RenderTransform>
+                                <TranslateTransform x:Name="AttackerShift"/>
+                            </Grid.RenderTransform>
+                            <Ellipse x:Name="AttackerBackdrop" Fill="#1AFFFFFF" Stroke="{StaticResource BorderStrongBrush}" StrokeThickness="1.5"/>
                             <Image x:Name="AttackerIcon"
                                    Width="78"
                                    Height="78"
@@ -77,6 +80,7 @@
                                     <RotateTransform Angle="10"/>
                                 </Image.RenderTransform>
                             </Image>
+                            <Ellipse x:Name="AttackerHitFlash" Fill="#FF3B3B" Opacity="0" IsHitTestVisible="False"/>
                         </Grid>
 
                         <TextBlock x:Name="AttackerName"
@@ -86,29 +90,28 @@
                                    Foreground="White"
                                    HorizontalAlignment="Center"
                                    TextAlignment="Center"
-                                   Margin="0,0,0,8"/>
+                                   Margin="0,0,0,10"/>
 
-                        <!-- Animated Life Display -->
-                        <Grid Height="28" Margin="0,0,0,14">
-                            <TextBlock x:Name="AttackerLifeOld"
-                                       FontSize="18"
-                                       Foreground="LimeGreen"
-                                       HorizontalAlignment="Center"
-                                       Opacity="0"/>
-                            <TextBlock x:Name="AttackerLife"
-                                       Text="Life: 3"
-                                       FontSize="18"
-                                       FontWeight="SemiBold"
-                                       Foreground="LimeGreen"
-                                       HorizontalAlignment="Center"/>
-                        </Grid>
+                        <!-- Life: one pip per point, filled in code -->
+                        <StackPanel x:Name="AttackerLifePips" Orientation="Horizontal" HorizontalAlignment="Center" Height="18"/>
+                        <TextBlock x:Name="AttackerLife"
+                                   Text="3 / 3"
+                                   FontSize="13"
+                                   Foreground="{StaticResource TextMutedBrush}"
+                                   HorizontalAlignment="Center"
+                                   Margin="0,4,0,16"/>
 
+                        <!-- This round's score: a bar that fills toward the opponent, and the number -->
+                        <Border Width="210" Height="14" CornerRadius="7" Background="#22FFFFFF" HorizontalAlignment="Center">
+                            <Border x:Name="AttackerScoreBar" Width="0" CornerRadius="7" Background="#5BC8FF" HorizontalAlignment="Left"/>
+                        </Border>
                         <TextBlock x:Name="AttackerRoll"
-                                   Text="000"
-                                   FontSize="52"
+                                   Text=""
+                                   FontSize="30"
                                    FontWeight="Bold"
                                    Foreground="#5BC8FF"
-                                   HorizontalAlignment="Center"/>
+                                   HorizontalAlignment="Center"
+                                   Margin="0,6,0,0"/>
                     </StackPanel>
                 </Border>
 
@@ -131,9 +134,11 @@
                 <Border Grid.Column="2" Margin="6,0" Padding="18,16" CornerRadius="14"
                         Background="#14FFFFFF" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <!-- Defender Icon in circular backdrop -->
-                        <Grid Width="118" Height="118" HorizontalAlignment="Center" Margin="0,0,0,12">
-                            <Ellipse Fill="#1AFFFFFF" Stroke="{StaticResource BorderStrongBrush}" StrokeThickness="1.5"/>
+                        <Grid x:Name="DefenderIconHost" Width="118" Height="118" HorizontalAlignment="Center" Margin="0,0,0,12">
+                            <Grid.RenderTransform>
+                                <TranslateTransform x:Name="DefenderShift"/>
+                            </Grid.RenderTransform>
+                            <Ellipse x:Name="DefenderBackdrop" Fill="#1AFFFFFF" Stroke="{StaticResource BorderStrongBrush}" StrokeThickness="1.5"/>
                             <Image x:Name="DefenderIcon"
                                    Width="78"
                                    Height="78"
@@ -142,6 +147,7 @@
                                     <RotateTransform Angle="-10"/>
                                 </Image.RenderTransform>
                             </Image>
+                            <Ellipse x:Name="DefenderHitFlash" Fill="#FF3B3B" Opacity="0" IsHitTestVisible="False"/>
                         </Grid>
 
                         <TextBlock x:Name="DefenderName"
@@ -151,29 +157,26 @@
                                    Foreground="White"
                                    HorizontalAlignment="Center"
                                    TextAlignment="Center"
-                                   Margin="0,0,0,8"/>
+                                   Margin="0,0,0,10"/>
 
-                        <!-- Animated Life Display -->
-                        <Grid Height="28" Margin="0,0,0,14">
-                            <TextBlock x:Name="DefenderLifeOld"
-                                       FontSize="18"
-                                       Foreground="LimeGreen"
-                                       HorizontalAlignment="Center"
-                                       Opacity="0"/>
-                            <TextBlock x:Name="DefenderLife"
-                                       Text="Life: 3"
-                                       FontSize="18"
-                                       FontWeight="SemiBold"
-                                       Foreground="LimeGreen"
-                                       HorizontalAlignment="Center"/>
-                        </Grid>
+                        <StackPanel x:Name="DefenderLifePips" Orientation="Horizontal" HorizontalAlignment="Center" Height="18"/>
+                        <TextBlock x:Name="DefenderLife"
+                                   Text="3 / 3"
+                                   FontSize="13"
+                                   Foreground="{StaticResource TextMutedBrush}"
+                                   HorizontalAlignment="Center"
+                                   Margin="0,4,0,16"/>
 
+                        <Border Width="210" Height="14" CornerRadius="7" Background="#22FFFFFF" HorizontalAlignment="Center">
+                            <Border x:Name="DefenderScoreBar" Width="0" CornerRadius="7" Background="#5BC8FF" HorizontalAlignment="Right"/>
+                        </Border>
                         <TextBlock x:Name="DefenderRoll"
-                                   Text="000"
-                                   FontSize="52"
+                                   Text=""
+                                   FontSize="30"
                                    FontWeight="Bold"
                                    Foreground="#5BC8FF"
-                                   HorizontalAlignment="Center"/>
+                                   HorizontalAlignment="Center"
+                                   Margin="0,6,0,0"/>
                     </StackPanel>
                 </Border>
             </Grid>

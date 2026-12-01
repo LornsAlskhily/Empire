@@ -11,8 +11,15 @@
     public int AttackerInitialLife { get; set; }
     public int DefenderInitialLife { get; set; }
 
+    // Veteran status as it stood before this fight was resolved
+    public bool AttackerWasVeteran { get; set; }
+    public bool DefenderWasVeteran { get; set; }
+
     public Structure DefendingStructure { get; set; }
     public bool StructureDestroyed { get; set; }
+
+    // Life removed from DefendingStructure by this attack (0 = the attack missed)
+    public int DamageDealt { get; set; }
 
     public CombatResult()
     {

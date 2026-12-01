@@ -51,9 +51,30 @@ namespace EmpireGame
 
         private bool _suppressExitConfirmation = false;
 
-        public MainWindow()
+        public MainWindow() : this(null)
+        {
+        }
+
+        /// <param name="previewSettings">
+        /// Null for a normal start (the start form is shown). The render-preview switch
+        /// passes settings instead, to build a game with no dialogs so the window can be
+        /// laid out and captured off-screen.
+        /// </param>
+        internal MainWindow(GameSettings previewSettings)
         {
             InitializeComponent();
+
+            // Section headers and buttons written with an emoji in the XAML get the
+            // matching vector icon instead (see Glyphs).
+            Glyphs.ApplyToTree(this);
+
+            if (previewSettings != null)
+            {
+                _suppressExitConfirmation = true;
+                gameSettings = previewSettings;
+                InitializeGame();
+                return;
+            }
 
             // Show start game form (branding is merged into its header)
             StartGameForm startForm = new StartGameForm();
@@ -83,6 +104,10 @@ namespace EmpireGame
         private void InitializeGame()
         {
             messageLog = new MessageLog();
+
+            // A placement left pending in the previous game must not carry over
+            isSelectingGeosyncLocation = false;
+            geosyncToPlace = null;
 
             // Use settings from the start form
             int mapSize = gameSettings.MapSize;
@@ -123,7 +148,10 @@ namespace EmpireGame
 
             GenerateMap();
 
-            mapRenderer = new MapRenderer(game, TILE_SIZE);
+            mapRenderer = new MapRenderer(game, TILE_SIZE) { ShowGrid = showGrid };
+            _effectsLayer?.Children.Clear(); // nothing left playing from a previous game
+            _slidingUnit = null;
+            _slidingVisual = null;
 
             aiController = new AIController(game);
 
@@ -323,7 +351,7 @@ namespace EmpireGame
             Canvas.SetLeft(ring, cx - baseSize / 2);
             Canvas.SetTop(ring, cy - baseSize / 2);
             Canvas.SetZIndex(ring, 100);
-            MapCanvas.Children.Add(ring);
+            EffectsLayer.Children.Add(ring);
 
             int ticks = 0;
             const int totalTicks = 20;
@@ -347,8 +375,7 @@ namespace EmpireGame
                 if (ticks >= totalTicks)
                 {
                     timer.Stop();
-                    if (MapCanvas.Children.Contains(ring))
-                        MapCanvas.Children.Remove(ring);
+                    EffectsLayer.Children.Remove(ring);
                 }
             };
             timer.Start();
@@ -502,7 +529,12 @@ namespace EmpireGame
             int numberOfIslands = game.Players.Count * 2 + rand.Next(3, 6);
 
             // Start position for the chain
-            int startX = rand.Next(20, game.Map.Width / 3);
+            // On a 50-wide map Width/3 is 16, and Random.Next(20, 16) throws — which
+            // crashed start-up for Small Archipelago games. Larger maps keep the original
+            // range; only a map too narrow for it gets a lower bound that fits.
+            int maxStartX = game.Map.Width / 3;
+            int minStartX = maxStartX > 20 ? 20 : maxStartX / 2;
+            int startX = rand.Next(minStartX, maxStartX);
             int startY = rand.Next(20, game.Map.Height - 20);
 
             double angleIncrement = (Math.PI * 1.5) / numberOfIslands; // Curve across map
@@ -988,20 +1020,36 @@ namespace EmpireGame
             continentSizes.Sort((a, b) => b.size.CompareTo(a.size));
 
             // Place each player on a different large continent if possible
+            // How far apart starts should be, in tiles (the larger of the x and y gaps). The
+            // land-mass centres are only a first choice: on a small map they can sit next to
+            // each other, or on one merged land mass, and placing a player at each put
+            // starting cities side by side - sometimes on the same tile, where the second
+            // replaced the first on the map.
+            int playersPerSide = (int)Math.Ceiling(Math.Sqrt(game.Players.Count));
+            int wantedSpacing = Math.Max(6, Math.Min(game.Map.Width, game.Map.Height) / (playersPerSide * 2));
+            var starts = new List<TilePosition>();
+            var unusedCentres = continentSizes.Select(c => c.center).ToList();
+
             for (int i = 0; i < game.Players.Count; i++)
             {
-                TilePosition startPos;
+                TilePosition? chosen = null;
 
-                if (i < continentSizes.Count)
+                // First choice: a spot near the largest land-mass centre not yet used that
+                // keeps its distance from the players already placed.
+                foreach (TilePosition centre in unusedCentres.ToList())
                 {
-                    // Find a good spot near this continent center
-                    startPos = FindSuitableStartingPosition(continentSizes[i].center, rand);
+                    TilePosition candidate = FindSuitableStartingPosition(centre, rand);
+                    if (IsFreeStart(candidate) && DistanceToNearest(candidate, starts) >= wantedSpacing)
+                    {
+                        chosen = candidate;
+                        unusedCentres.Remove(centre);
+                        break;
+                    }
                 }
-                else
-                {
-                    // Fallback - find any land
-                    startPos = FindAnyLandPosition(rand);
-                }
+
+                // Otherwise: the free land tile farthest from everyone already placed.
+                TilePosition startPos = chosen ?? FindFarthestLandPosition(starts, rand);
+                starts.Add(startPos);
 
                 // Create starting City
                 City cityStructure = (City)game.CreateStructure(typeof(City), startPos, i);
@@ -1079,6 +1127,56 @@ namespace EmpireGame
             return size;
         }
 
+        private bool IsFreeStart(TilePosition position)
+        {
+            Tile tile = game.Map.GetTile(position);
+            return tile != null && tile.Structure == null
+                && tile.Terrain != TerrainType.Ocean && tile.Terrain != TerrainType.CoastalWater;
+        }
+
+        // Tiles to the nearest of the given positions (larger of the x and y gaps);
+        // int.MaxValue when there are none yet.
+        private static int DistanceToNearest(TilePosition position, List<TilePosition> others)
+        {
+            int nearest = int.MaxValue;
+            foreach (TilePosition other in others)
+                nearest = Math.Min(nearest, Math.Max(Math.Abs(position.X - other.X), Math.Abs(position.Y - other.Y)));
+            return nearest;
+        }
+
+        // The free tile that is farthest from every start already placed. Open ground
+        // (plains, land) is preferred; forest, hills and mountain are used only if there is
+        // no open ground at all.
+        private TilePosition FindFarthestLandPosition(List<TilePosition> starts, Random rand)
+        {
+            if (starts.Count == 0)
+                return FindAnyLandPosition(rand);
+
+            var best = new List<TilePosition>();
+            int bestDistance = -1;
+            foreach (bool openGroundOnly in new[] { true, false })
+            {
+                for (int x = 1; x < game.Map.Width - 1; x++)
+                {
+                    for (int y = 1; y < game.Map.Height - 1; y++)
+                    {
+                        var position = new TilePosition(x, y);
+                        if (!IsFreeStart(position)) continue;
+
+                        TerrainType terrain = game.Map.GetTile(position).Terrain;
+                        if (openGroundOnly && terrain != TerrainType.Plains && terrain != TerrainType.Land) continue;
+
+                        int distance = DistanceToNearest(position, starts);
+                        if (distance > bestDistance) { bestDistance = distance; best.Clear(); }
+                        if (distance == bestDistance) best.Add(position);
+                    }
+                }
+                if (best.Count > 0) break;
+            }
+
+            return best.Count > 0 ? best[rand.Next(best.Count)] : FindAnyLandPosition(rand);
+        }
+
         private TilePosition FindSuitableStartingPosition(TilePosition nearCenter, Random rand)
         {
             // Try to find plains or land near the continent center
@@ -1097,8 +1195,9 @@ namespace EmpireGame
                         if (game.Map.IsValidPosition(pos))
                         {
                             Tile tile = game.Map.GetTile(pos);
-                            // Only accept plains or land (not forest, hills, mountains, or water)
-                            if (tile.Terrain == TerrainType.Plains || tile.Terrain == TerrainType.Land)
+                            // Only accept plains or land (not forest, hills, mountains, or water),
+                            // and never a tile that already holds a city
+                            if (tile.Structure == null && (tile.Terrain == TerrainType.Plains || tile.Terrain == TerrainType.Land))
                             {
                                 candidates.Add(pos);
                             }
@@ -1126,9 +1225,13 @@ namespace EmpireGame
                     TilePosition pos = new TilePosition(x, y);
                     Tile tile = game.Map.GetTile(pos);
 
-                    if (tile.Terrain == TerrainType.Plains ||
-                        tile.Terrain == TerrainType.Land ||
-                        tile.Terrain == TerrainType.Forest)
+                    // Never hand out a tile that already holds a structure: a second
+                    // starting city there overwrote the first on the map, leaving its
+                    // owner with a city nobody could see, attack or capture.
+                    if (tile.Structure == null &&
+                        (tile.Terrain == TerrainType.Plains ||
+                         tile.Terrain == TerrainType.Land ||
+                         tile.Terrain == TerrainType.Forest))
                     {
                         landPositions.Add(pos);
                     }
@@ -1137,10 +1240,28 @@ namespace EmpireGame
 
             if (landPositions.Count > 0)
             {
-                return landPositions[rand.Next(landPositions.Count)];
+                // Prefer tiles with some room from the cities already placed.
+                var existing = game.Players.SelectMany(p => p.Structures).Select(s => s.Position).ToList();
+                var spaced = landPositions
+                    .Where(p => existing.All(e => Math.Max(Math.Abs(e.X - p.X), Math.Abs(e.Y - p.Y)) >= 8))
+                    .ToList();
+                var pool = spaced.Count > 0 ? spaced : landPositions;
+                return pool[rand.Next(pool.Count)];
             }
 
-            // Last resort
+            // Last resort: any free dry tile at all, then the map centre.
+            for (int x = 0; x < game.Map.Width; x++)
+            {
+                for (int y = 0; y < game.Map.Height; y++)
+                {
+                    Tile tile = game.Map.GetTile(new TilePosition(x, y));
+                    if (tile.Structure == null &&
+                        tile.Terrain != TerrainType.Ocean && tile.Terrain != TerrainType.CoastalWater)
+                    {
+                        return tile.Position;
+                    }
+                }
+            }
             return new TilePosition(game.Map.Width / 2, game.Map.Height / 2);
         }
 
@@ -1207,7 +1328,7 @@ namespace EmpireGame
                 // Place 2 armies
                 for (int i = 0; i < 2 && i < positions.Count; i++)
                 {
-                    Army army = new Army { Position = positions[i], OwnerId = playerId };
+                    Army army = new Army { UnitId = game.NextUnitId(), Position = positions[i], OwnerId = playerId };
                     game.Players[playerId].Units.Add(army);
                     game.Map.GetTile(positions[i]).Units.Add(army);
                 }
@@ -1215,7 +1336,7 @@ namespace EmpireGame
                 // Place 1 tank
                 if (positions.Count > 2)
                 {
-                    Tank tank = new Tank { Position = positions[2], OwnerId = playerId };
+                    Tank tank = new Tank { UnitId = game.NextUnitId(), Position = positions[2], OwnerId = playerId };
                     game.Players[playerId].Units.Add(tank);
                     game.Map.GetTile(positions[2]).Units.Add(tank);
                 }
@@ -1237,11 +1358,11 @@ namespace EmpireGame
             game.Map.GetTile(base2.Position).Structure = base2;
 
             // Create some starting units for player 0
-            Army army1 = new Army { UnitId = 1, Position = new TilePosition(11, 10), OwnerId = 0 };
+            Army army1 = new Army { UnitId = game.NextUnitId(), Position = new TilePosition(11, 10), OwnerId = 0 };
             game.Players[0].Units.Add(army1);
             game.Map.GetTile(army1.Position).Units.Add(army1);
 
-            Tank tank1 = new Tank { UnitId = 2, Position = new TilePosition(12, 10), OwnerId = 0 };
+            Tank tank1 = new Tank { UnitId = game.NextUnitId(), Position = new TilePosition(12, 10), OwnerId = 0 };
             game.Players[0].Units.Add(tank1);
             game.Map.GetTile(tank1.Position).Units.Add(tank1);
 
@@ -1250,29 +1371,74 @@ namespace EmpireGame
             game.Players[1].UpdateVision(game.Map);
         }
 
+        // The map canvas holds three fixed children, created once:
+        //   _mapImage      the rendered bitmap
+        //   _overlayLayer  rebuilt on every render (supply lines, mine markers)
+        //   _effectsLayer  never cleared by a render (flashes, reticle, trails, explosions)
+        // A render used to clear the whole canvas and add a new Image, which also wiped any
+        // effect that was still playing; and effects added without a Z-index sat underneath
+        // the opaque map image where they could not be seen.
+        private Image _mapImage;
+        private Canvas _overlayLayer;
+        private Canvas _effectsLayer;
+
+        private Canvas EffectsLayer
+        {
+            get { EnsureMapLayers(); return _effectsLayer; }
+        }
+
+        private void EnsureMapLayers()
+        {
+            if (_mapImage != null)
+                return;
+
+            _mapImage = new System.Windows.Controls.Image();
+            _overlayLayer = new Canvas { IsHitTestVisible = false };
+            _effectsLayer = new Canvas { IsHitTestVisible = false };
+
+            Canvas.SetZIndex(_mapImage, 10);
+            Canvas.SetZIndex(_overlayLayer, 11);
+            Canvas.SetZIndex(_effectsLayer, 20);
+
+            MapCanvas.Children.Clear();
+            MapCanvas.Children.Add(_mapImage);
+            MapCanvas.Children.Add(_overlayLayer);
+            MapCanvas.Children.Add(_effectsLayer);
+        }
+
         private void RenderMap()
         {
             // ALWAYS render from human player's perspective (Player 0)
             Player humanPlayer = game.Players[0];
 
-            WriteableBitmap bitmap = mapRenderer.RenderMap(humanPlayer, selectedUnit, selectedStructure);
+            WriteableBitmap bitmap = mapRenderer.RenderMap(humanPlayer, selectedUnit, selectedStructure, _slidingUnit);
+
+            EnsureMapLayers();
 
             MapCanvas.Width = bitmap.PixelWidth;
             MapCanvas.Height = bitmap.PixelHeight;
 
-            MapCanvas.Children.Clear();
-
-            Image image = new System.Windows.Controls.Image
+            // The bitmap object only changes when the renderer is rebuilt (new game, zoom)
+            if (!ReferenceEquals(_mapImage.Source, bitmap))
             {
-                Source = bitmap,
-                Width = bitmap.PixelWidth,
-                Height = bitmap.PixelHeight
-            };
+                _mapImage.Source = bitmap;
+                _mapImage.Width = bitmap.PixelWidth;
+                _mapImage.Height = bitmap.PixelHeight;
+            }
 
-            Canvas.SetZIndex(image, 10);
-            MapCanvas.Children.Add(image);
-
+            _overlayLayer.Children.Clear();
             RenderMineOverlays(humanPlayer);
+            RenderWaypointOverlay();
+        }
+
+        // The tile grid is shown by default; toggled by ToggleGridButton.
+        private bool showGrid = true;
+
+        private void ToggleGridButton_Click(object sender, RoutedEventArgs e)
+        {
+            showGrid = !showGrid;
+            mapRenderer.ShowGrid = showGrid;
+            RenderMap();
         }
 
         // Supply lines are shown by default; toggled by ToggleSupplyLinesButton.
@@ -1317,86 +1483,67 @@ namespace EmpireGame
                         foreach (var pt in mine.SupplyPath)
                             poly.Points.Add(new System.Windows.Point(pt.X * TILE_SIZE + half, pt.Y * TILE_SIZE + half));
                         Canvas.SetZIndex(poly, 11);
-                        MapCanvas.Children.Add(poly);
+                        _overlayLayer.Children.Add(poly);
                     }
 
-                    // Generic mine glyph (placeholder icon).
-                    var glyph = new TextBlock
-                    {
-                        Text = "⛏",
-                        FontSize = Math.Max(10, TILE_SIZE / 2),
-                        Foreground = System.Windows.Media.Brushes.White,
-                        IsHitTestVisible = false
-                    };
-                    Canvas.SetLeft(glyph, mine.Position.X * TILE_SIZE + 2);
-                    Canvas.SetTop(glyph, mine.Position.Y * TILE_SIZE);
-                    Canvas.SetZIndex(glyph, 12);
-                    MapCanvas.Children.Add(glyph);
+                    // The mine itself is drawn by MapRenderer (DrawMineEmblem); only the
+                    // supply line is an overlay.
                 }
             }
         }
 
-        private void RenderResourceIcons(Player renderPlayer)
+        // Shows where the selected unit's multi-turn move is heading: a dotted line along
+        // the rest of its path and a marker on the destination. Until now the only sign of
+        // a waypoint was a line of text in the side panel.
+        private void RenderWaypointOverlay()
         {
-            int iconsAdded = 0;
+            if (selectedUnit == null || selectedUnit.Position.X < 0)
+                return;
 
-            for (int x = 0; x < game.Map.Width; x++)
+            AutomaticOrder order = game.AutomaticOrdersQueue.FirstOrDefault(o =>
+                o.OrderType == AutomaticOrderType.MoveTo && ReferenceEquals(o.Unit, selectedUnit));
+            if (order == null)
+                return;
+
+            // The order caches its path once it has started moving; before that, ask the map.
+            List<TilePosition> path = order.CurrentPath.Count > 0 && order.PathIndex < order.CurrentPath.Count
+                ? order.CurrentPath.Skip(Math.Max(0, order.PathIndex - 1)).ToList()
+                : game.Map.FindPath(selectedUnit.Position, order.Destination, selectedUnit);
+            if (path.Count < 2)
+                return;
+
+            double half = TILE_SIZE / 2.0;
+            var line = new System.Windows.Shapes.Polyline
             {
-                for (int y = 0; y < game.Map.Height; y++)
-                {
-                    TilePosition pos = new TilePosition(x, y);
-                    Tile tile = game.Map.GetTile(pos);
+                Stroke = System.Windows.Media.Brushes.White,
+                StrokeThickness = Math.Max(1.5, TILE_SIZE / 14.0),
+                StrokeDashArray = new System.Windows.Media.DoubleCollection { 1, 2.2 },
+                StrokeDashCap = System.Windows.Media.PenLineCap.Round,
+                StrokeLineJoin = System.Windows.Media.PenLineJoin.Round,
+                Opacity = 0.9,
+                IsHitTestVisible = false
+            };
+            line.Points.Add(new System.Windows.Point(selectedUnit.Position.X * TILE_SIZE + half, selectedUnit.Position.Y * TILE_SIZE + half));
+            foreach (TilePosition step in path.Skip(1))
+                line.Points.Add(new System.Windows.Point(step.X * TILE_SIZE + half, step.Y * TILE_SIZE + half));
+            _overlayLayer.Children.Add(line);
 
-                    VisibilityLevel visibility = VisibilityLevel.Hidden;
-                    if (renderPlayer.FogOfWar.ContainsKey(pos))
-                    {
-                        visibility = renderPlayer.FogOfWar[pos];
-                    }
-
-                    if (visibility == VisibilityLevel.Visible && tile.Resource != ResourceType.None)
-                    {
-                        try
-                        {
-                            Image resourceImage = new System.Windows.Controls.Image
-                            {
-                                Width = 20,
-                                Height = 20
-                            };
-
-                            string imagePath = ResourceRegistry.IsMineable(tile.Resource)
-                                ? ResourceRegistry.Get(tile.Resource).IconPath
-                                : "";
-
-                            try
-                            {
-                                resourceImage.Source = new BitmapImage(new Uri(imagePath, UriKind.Relative));
-                            }
-                            catch
-                            {
-                                // Try absolute pack URI if relative fails
-                                resourceImage.Source = new BitmapImage(new Uri($"pack://application:,,,{imagePath}"));
-                            }
-
-                            double canvasX = x * TILE_SIZE + TILE_SIZE - 22;
-                            double canvasY = y * TILE_SIZE + 2;
-
-                            Canvas.SetLeft(resourceImage, canvasX);
-                            Canvas.SetTop(resourceImage, canvasY);
-                            Canvas.SetZIndex(resourceImage, 1);
-
-                            MapCanvas.Children.Add(resourceImage);
-                            iconsAdded++;
-                        }
-                        catch (Exception ex)
-                        {
-                            System.Diagnostics.Debug.WriteLine($"Failed to load resource icon at ({x},{y}), Resource: {tile.Resource}, Error: {ex.Message}");
-                        }
-                    }
-                }
-            }
-
-            System.Diagnostics.Debug.WriteLine($"Resource icons added to canvas: {iconsAdded}");
+            double size = TILE_SIZE * 0.5;
+            var marker = new System.Windows.Shapes.Ellipse
+            {
+                Width = size,
+                Height = size,
+                Stroke = System.Windows.Media.Brushes.White,
+                StrokeThickness = Math.Max(1.5, TILE_SIZE / 12.0),
+                Fill = new SolidColorBrush(System.Windows.Media.Color.FromArgb(90, 255, 255, 255)),
+                IsHitTestVisible = false
+            };
+            Canvas.SetLeft(marker, order.Destination.X * TILE_SIZE + half - size / 2);
+            Canvas.SetTop(marker, order.Destination.Y * TILE_SIZE + half - size / 2);
+            _overlayLayer.Children.Add(marker);
         }
+
+
         private void UpdateGameInfo()
         {
             TurnNumberText.Text = $"Turn: {game.TurnNumber}";
@@ -1706,7 +1853,7 @@ namespace EmpireGame
             _lastReticleTile = tilePos;
 
             // Remove old reticle
-            foreach (var el in _reticleElements) MapCanvas.Children.Remove(el);
+            foreach (var el in _reticleElements) EffectsLayer.Children.Remove(el);
             _reticleElements.Clear();
 
             // Check range
@@ -1748,7 +1895,7 @@ namespace EmpireGame
             Canvas.SetLeft(label, cx - 28); Canvas.SetTop(label, cy + r + 2);
 
             _reticleElements.AddRange(new UIElement[] { ring, hLine, vLine, label });
-            foreach (var el in _reticleElements) MapCanvas.Children.Add(el);
+            foreach (var el in _reticleElements) EffectsLayer.Children.Add(el);
         }
 
         private void SelectUnit(Unit unit)
@@ -1768,8 +1915,13 @@ namespace EmpireGame
             StructureInfoPanel.Visibility = Visibility.Collapsed;
             TileInfoPanel.Visibility = Visibility.Collapsed;
 
-            UnitNameText.Text = $"{unit.GetName()} ({(unit.IsVeteran ? "Veteran" : "Regular")})";
+            UnitNameText.Text = unit.GetName();
             UnitStatsText.Text = $"Power: {unit.Power} | Toughness: {unit.Toughness}";
+            VeteranBadge.Visibility = unit.IsVeteran ? Visibility.Visible : Visibility.Collapsed;
+            UnitStatsPanel.Children.Clear();
+            UnitStatsPanel.Children.Add(MakeStatRow("Power", unit.Power, System.Windows.Media.Color.FromRgb(255, 138, 92)));
+            UnitStatsPanel.Children.Add(MakeStatRow("Toughness", unit.Toughness, System.Windows.Media.Color.FromRgb(108, 180, 255)));
+            QueueGlyphPass();
 
             // Show active waypoint if one is queued for this unit
             var waypointOrder = game.AutomaticOrdersQueue
@@ -2055,20 +2207,20 @@ namespace EmpireGame
             TileTerrainNameText.Text = $"{structure.GetName()} — {GetTerrainDisplayName(game.Map.GetTile(structure.Position).Terrain)} ({structure.Position.X}, {structure.Position.Y})";
 
             StructureNameText.Text = structure.GetName();
-            if (structure is Base || structure is City || structure is Mine)
-                StructureNameText.Text += $"   👥 {structure.Population:0.#}";
-            StructureLifeText.Text = $"Life: {structure.Life}/{structure.MaxLife}";
-            if (structure.IsUnderFullSiege)
-                StructureLifeText.Text += "   🔴 UNDER FULL SIEGE — no resources earned!";
+            StructurePopulationText.Text = $"{structure.Population:0.#}";
+            StructureSiegeChip.Visibility = structure.IsUnderFullSiege ? Visibility.Visible : Visibility.Collapsed;
+            StructureLifeText.Text = $"{structure.Life}/{structure.MaxLife}";
 
-            // Color code life based on percentage
-            double lifePercent = (double)structure.Life / structure.MaxLife;
+            // Life as a bar, coloured by how much is left
+            double lifePercent = structure.MaxLife > 0 ? (double)structure.Life / structure.MaxLife : 0;
+            StructureLifeBar.Value = lifePercent * 100;
             if (lifePercent > 0.7)
-                StructureLifeText.Foreground = System.Windows.Media.Brushes.LimeGreen;
+                StructureLifeBar.Foreground = System.Windows.Media.Brushes.LimeGreen;
             else if (lifePercent > 0.4)
-                StructureLifeText.Foreground = System.Windows.Media.Brushes.Orange;
+                StructureLifeBar.Foreground = System.Windows.Media.Brushes.Orange;
             else
-                StructureLifeText.Foreground = System.Windows.Media.Brushes.Red;
+                StructureLifeBar.Foreground = System.Windows.Media.Brushes.Red;
+            QueueGlyphPass();
 
             if (structure is Base baseStructure)
             {
@@ -2160,7 +2312,7 @@ namespace EmpireGame
                     int turnsLeft = baseStructure.UnitsBeingRepaired[aircraft];
                     status = $" [Repairing: {turnsLeft} turn(s)]";
                 }
-                AirportList.Items.Add($"{aircraft.GetName()} - Fuel: {aircraft.Fuel}/{aircraft.MaxFuel}, Life: {aircraft.Life}/{aircraft.MaxLife}{status}");
+                AirportList.Items.Add(MakeUnitRow(aircraft, status));
             }
 
             // Update Shipyard
@@ -2186,7 +2338,7 @@ namespace EmpireGame
                         int turnsLeft = baseStructure.UnitsBeingRepaired[ship];
                         status = $" [Repairing: {turnsLeft} turn(s)]";
                     }
-                    ShipyardList.Items.Add($"{ship.GetName()} - Life: {ship.Life}/{ship.MaxLife}{status}");
+                    ShipyardList.Items.Add(MakeUnitRow(ship, status));
                 }
             }
 
@@ -2194,7 +2346,7 @@ namespace EmpireGame
             MotorPoolList.Items.Clear();
             foreach (Unit unit in baseStructure.MotorPool)
             {
-                MotorPoolList.Items.Add($"{unit.GetName()} - Life: {unit.Life}/{unit.MaxLife}");
+                MotorPoolList.Items.Add(MakeUnitRow(unit, null));
             }
 
             // Update Barracks
@@ -2212,7 +2364,7 @@ namespace EmpireGame
 
             foreach (LandUnit army in baseStructure.Barracks)
             {
-                BarracksList.Items.Add($"{army.GetName()} - Life: {army.Life}/{army.MaxLife}");
+                BarracksList.Items.Add(MakeUnitRow(army, null));
             }
         }
 
@@ -2239,14 +2391,14 @@ namespace EmpireGame
                     int turnsLeft = city.UnitsBeingRepaired[aircraft];
                     status = $" [Repairing: {turnsLeft} turn(s)]";
                 }
-                AirportList.Items.Add($"{aircraft.GetName()} - Fuel: {aircraft.Fuel}/{aircraft.MaxFuel}, Life: {aircraft.Life}/{aircraft.MaxLife}{status}");
+                AirportList.Items.Add(MakeUnitRow(aircraft, status));
             }
 
             // Update Motor Pool
             MotorPoolList.Items.Clear();
             foreach (Unit unit in city.MotorPool)
             {
-                MotorPoolList.Items.Add($"{unit.GetName()} - Life: {unit.Life}/{unit.MaxLife}");
+                MotorPoolList.Items.Add(MakeUnitRow(unit, null));
             }
 
             // Update Barracks
@@ -2264,7 +2416,7 @@ namespace EmpireGame
 
             foreach (LandUnit army in city.Barracks)
             {
-                BarracksList.Items.Add($"{army.GetName()} - Life: {army.Life}/{army.MaxLife}");
+                BarracksList.Items.Add(MakeUnitRow(army, null));
             }
         }
 
@@ -2730,44 +2882,218 @@ namespace EmpireGame
             return game.FindAdjacentEmptyTile(centerPos, unitToPlace);
         }
 
-        private void UpdateProductionQueue(Base baseStructure)
+        private void UpdateProductionQueue(Base baseStructure) =>
+            FillProductionQueue(baseStructure.ProductionQueue, baseStructure.CurrentProductionProgress);
+
+        private void UpdateProductionQueue(City city) =>
+            FillProductionQueue(city.ProductionQueue, city.CurrentProductionProgress);
+
+        // The item being built gets a progress bar; the list shows the whole queue with each
+        // unit's picture. (Both used to be lines of text: "▶ Tank (20/30)".)
+        private void FillProductionQueue(Queue<UnitProductionOrder> queue, double progress)
         {
             ProductionQueueList.Items.Clear();
-            int index = 0;
-            foreach (UnitProductionOrder order in baseStructure.ProductionQueue)
+
+            UnitProductionOrder current = queue.Count > 0 ? queue.Peek() : null;
+            ProductionProgressPanel.Visibility = current != null ? Visibility.Visible : Visibility.Collapsed;
+            if (current != null)
             {
-                if (index == 0)
+                double fraction = current.TotalCost > 0 ? Math.Min(1.0, progress / current.TotalCost) : 0;
+                ProductionProgressBar.Value = fraction * 100;
+                ProductionProgressText.Text = $"{current.DisplayName}  {(int)progress}/{current.TotalCost}";
+            }
+
+            int index = 0;
+            foreach (UnitProductionOrder order in queue)
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal };
+                row.Children.Add(MakeUnitThumbnail(order.UnitType.Name, false));
+                row.Children.Add(new TextBlock
                 {
-                    // First item - show actual progress
-                    ProductionQueueList.Items.Add($"▶ {order.DisplayName} ({(int)baseStructure.CurrentProductionProgress}/{order.TotalCost})");
-                }
-                else
+                    Text = order.DisplayName,
+                    FontWeight = index == 0 ? FontWeights.SemiBold : FontWeights.Normal,
+                    Margin = new Thickness(8, 0, 8, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                row.Children.Add(new TextBlock
                 {
-                    // Items in queue - show waiting
-                    ProductionQueueList.Items.Add($"  {order.DisplayName} (Queued - {order.TotalCost} pts)");
-                }
+                    Text = index == 0 ? "building" : $"queued · {order.TotalCost} pts",
+                    FontSize = 11,
+                    Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush"),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                ProductionQueueList.Items.Add(row);
                 index++;
             }
         }
 
-        private void UpdateProductionQueue(City city)
+        // ───────── small building blocks for the info panels ─────────
+
+        // A unit's picture at list size, or an empty slot of the same width when it has none.
+        private FrameworkElement MakeUnitThumbnail(string unitTypeName, bool veteran)
         {
-            ProductionQueueList.Items.Clear();
-            int index = 0;
-            foreach (UnitProductionOrder order in city.ProductionQueue)
+            BitmapSource picture = MapRenderer.GetIconSource(unitTypeName, veteran);
+            return new System.Windows.Controls.Image
             {
-                if (index == 0)
+                Source = picture,
+                Width = 22,
+                Height = 22,
+                Stretch = Stretch.Uniform,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+        }
+
+        private static FrameworkElement MakeMiniBar(double fraction, System.Windows.Media.Color color, string toolTip)
+        {
+            fraction = Math.Max(0, Math.Min(1, fraction));
+            var track = new Border
+            {
+                Width = 38,
+                Height = 5,
+                CornerRadius = new CornerRadius(2.5),
+                Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(70, 255, 255, 255)),
+                Margin = new Thickness(0, 1, 0, 1),
+                ToolTip = toolTip
+            };
+            track.Child = new Border
+            {
+                Width = 38 * fraction,
+                CornerRadius = new CornerRadius(2.5),
+                Background = new SolidColorBrush(color),
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+            return track;
+        }
+
+        // One stored unit as a list row: picture, name, and small bars for life and (aircraft)
+        // fuel, with a note such as a repair countdown. Rows replace "Tank - Life: 2/3" strings;
+        // the lists are still read by SelectedIndex, so the handlers are unaffected.
+        private FrameworkElement MakeUnitRow(Unit unit, string note)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(MakeUnitThumbnail(unit.GetType().Name, unit.IsVeteran));
+            row.Children.Add(new TextBlock
+            {
+                Text = unit.GetName(),
+                Width = 86,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(8, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            var bars = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            double life = unit.MaxLife > 0 ? unit.Life / (double)unit.MaxLife : 0;
+            var lifeColor = life > 0.66 ? System.Windows.Media.Color.FromRgb(60, 220, 90)
+                          : life > 0.33 ? System.Windows.Media.Color.FromRgb(255, 214, 60)
+                          : System.Windows.Media.Color.FromRgb(255, 80, 70);
+            bars.Children.Add(MakeMiniBar(life, lifeColor, $"Life {unit.Life}/{unit.MaxLife}"));
+            if (unit is AirUnit air && air.MaxFuel > 0)
+                bars.Children.Add(MakeMiniBar(air.Fuel / (double)air.MaxFuel, System.Windows.Media.Color.FromRgb(255, 178, 44), $"Fuel {air.Fuel}/{air.MaxFuel}"));
+            row.Children.Add(bars);
+
+            row.Children.Add(new TextBlock
+            {
+                Text = $"{unit.Life}/{unit.MaxLife}",
+                FontSize = 11,
+                Margin = new Thickness(6, 0, 0, 0),
+                Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush"),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            note = note?.Trim().Trim('[', ']');
+            if (!string.IsNullOrEmpty(note))
+            {
+                row.Children.Add(new TextBlock
                 {
-                    // First item - show actual progress
-                    ProductionQueueList.Items.Add($"▶ {order.DisplayName} ({(int)city.CurrentProductionProgress}/{order.TotalCost})");
-                }
-                else
-                {
-                    // Items in queue - show waiting
-                    ProductionQueueList.Items.Add($"  {order.DisplayName} (Queued - {order.TotalCost} pts)");
-                }
-                index++;
+                    Text = note,
+                    FontSize = 11,
+                    Margin = new Thickness(8, 0, 0, 0),
+                    Foreground = (System.Windows.Media.Brush)FindResource("WarningBrush"),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
             }
+            return row;
+        }
+
+        // "Power" as a label and a row of pips, with the number beside it.
+        private FrameworkElement MakeStatRow(string label, int value, System.Windows.Media.Color color)
+        {
+            const int shown = 10;
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 1, 0, 1) };
+            row.Children.Add(new TextBlock
+            {
+                Text = label,
+                Width = 68,
+                FontSize = 12,
+                Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush"),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            for (int i = 0; i < shown; i++)
+            {
+                row.Children.Add(new Border
+                {
+                    Width = 8,
+                    Height = 8,
+                    CornerRadius = new CornerRadius(2),
+                    Margin = new Thickness(1, 0, 1, 0),
+                    Background = new SolidColorBrush(i < value ? color : System.Windows.Media.Color.FromArgb(50, 255, 255, 255)),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            }
+            row.Children.Add(new TextBlock
+            {
+                Text = value.ToString(),
+                Width = 20,
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                TextAlignment = TextAlignment.Right,
+                Foreground = System.Windows.Media.Brushes.White,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            return row;
+        }
+
+        // A civic upgrade button's face: the name, then either a tick (owned) or what it costs.
+        private FrameworkElement MakeUpgradeContent(string label, bool owned, params (string icon, int amount)[] costs)
+        {
+            var panel = new StackPanel { Orientation = Orientation.Horizontal };
+            panel.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
+
+            if (owned)
+            {
+                var tick = Glyphs.MakeIcon("Check", 12, new SolidColorBrush(System.Windows.Media.Color.FromRgb(70, 220, 110)));
+                tick.Margin = new Thickness(6, 0, 0, 0);
+                panel.Children.Add(tick);
+                return panel;
+            }
+
+            foreach (var (icon, amount) in costs)
+            {
+                var chip = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(7, 0, 0, 0) };
+                var mark = Glyphs.MakeIcon(icon, 11, System.Windows.Media.Brushes.White);
+                mark.Opacity = 0.8;
+                chip.Children.Add(mark);
+                chip.Children.Add(new TextBlock { Text = amount.ToString(), FontSize = 11, Margin = new Thickness(3, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+                panel.Children.Add(chip);
+            }
+            return panel;
+        }
+
+        // Emoji that code assigns to labels in the info panels are swapped for icons after
+        // the panel has been filled in. Queued, so one pass covers a whole Select... call.
+        private bool _glyphPassQueued;
+
+        private void QueueGlyphPass()
+        {
+            if (_glyphPassQueued) return;
+            _glyphPassQueued = true;
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() =>
+            {
+                _glyphPassQueued = false;
+                Glyphs.ApplyToTree(TileInfoPanel);
+                Glyphs.ApplyToTree(UnitInfoPanel);
+                Glyphs.ApplyToTree(StructureInfoPanel);
+            }));
         }
 
         private void PopulateAvailableUnits(Structure structure)
@@ -2967,6 +3293,7 @@ namespace EmpireGame
         {
             selectedUnit = null;
             selectedStructure = null;
+            QueueGlyphPass();
 
             UnitInfoPanel.Visibility = Visibility.Collapsed;
             StructureInfoPanel.Visibility = Visibility.Collapsed;
@@ -3008,8 +3335,10 @@ namespace EmpireGame
             if (tile.Resource != ResourceType.None)
             {
                 TileResourcePanel.Visibility = Visibility.Visible;
-                string resourceName = tile.Resource == ResourceType.Oil ? "Oil" : "Steel";
-                TileResourceText.Text = $"⚡ {resourceName} Resource (+1 per turn)";
+                // Name and yield come from the registry; the old Oil-or-Steel test labelled
+                // gold and uranium tiles as Steel at +1 per turn.
+                ResourceDefinition resourceDef = ResourceRegistry.Get(tile.Resource);
+                TileResourceText.Text = $"⚡ {resourceDef.DisplayName} Resource (+{resourceDef.YieldPerTurn:0.##} per turn)";
             }
             else
             {
@@ -3140,8 +3469,16 @@ namespace EmpireGame
                     AddMessage("This unit can't attack a mine.", MessageType.Warning);
                     return;
                 }
+                // An attack spends the unit's whole move, so a unit with none left has
+                // already acted. Without this a single unit could attack without limit.
+                if (unit.MovementPoints <= 0)
+                {
+                    AddMessage("No movement points left to attack this turn.", MessageType.Warning);
+                    return;
+                }
 
-                game.AttackStructure(unit, enemyMine);
+                CombatResult mineResult = game.AttackStructure(unit, enemyMine);
+                ShowStructureHit(destination, mineResult);
                 unit.MovementPoints = 0;
                 if (enemyMine.Life <= 0)
                 {
@@ -3181,11 +3518,24 @@ namespace EmpireGame
                     AddMessage("This unit cannot attack structures.", MessageType.Warning);
                     return;
                 }
+                // Same rule as mines above: one structure attack per turn per unit.
+                if (unit.MovementPoints <= 0)
+                {
+                    AddMessage("No movement points left to attack this turn.", MessageType.Warning);
+                    return;
+                }
 
                 CombatResult structResult = game.AttackStructure(unit, destinationTile.Structure);
+                ShowStructureHit(destination, structResult);
                 unit.MovementPoints = 0;
 
-                if (structResult.StructureDestroyed)
+                if (structResult.StructureDestroyed && !destinationTile.CanUnitEnter(unit))
+                {
+                    // A ship can batter a coastal city down but cannot sail onto its tile
+                    // to take it. The structure stays at 0 HP for a unit that can enter.
+                    AddMessage($"💥 {destinationTile.Structure.GetName()} has no defenses left — move a land unit in to capture it.", MessageType.Success);
+                }
+                else if (structResult.StructureDestroyed)
                 {
                     Tile sTile = game.Map.GetTile(unit.Position);
                     sTile.Units.Remove(unit);
@@ -3210,6 +3560,7 @@ namespace EmpireGame
                     int minesGained = game.TransferConnectedMines(cap, capOldOwner, game.CurrentPlayer);
                     string mineMsg = minesGained > 0 ? $" ({minesGained} connected mine(s) also transferred)" : "";
                     AddMessage($"🏰 You captured {cap.GetName()}!{mineMsg}", MessageType.Success);
+                    Effects.CapturePulse(destination, MapRenderer.PlayerColor(unit.OwnerId));
                 }
                 else
                 {
@@ -3343,6 +3694,7 @@ namespace EmpireGame
 
                     game.CurrentPlayer.UpdateVision(game.Map);
                     RenderMap();
+                    Effects.Blast(startTile.Position);
                     return;
                 }
                 else if (combatResult.AttackerWon)
@@ -3399,6 +3751,7 @@ namespace EmpireGame
                                 int minesGained2 = game.TransferConnectedMines(capturedStructure, oldOwner, game.CurrentPlayer);
                                 string mineMsg2 = minesGained2 > 0 ? $" ({minesGained2} connected mine(s) also transferred)" : "";
                                 AddMessage($"🏆 You captured and renamed it {capturedStructure.GetName()}!{mineMsg2}", MessageType.Success);
+                                Effects.CapturePulse(destination, MapRenderer.PlayerColor(unit.OwnerId));
                             }
                         }
                         else
@@ -3571,8 +3924,19 @@ namespace EmpireGame
                 }
             }
 
-            // Animate movement along path
-            await AnimateUnitMovement(unit, path);
+            // Animate movement along path. Input stays locked until the steps finish:
+            // movement points are only deducted afterwards, so a second order issued
+            // mid-animation moved the unit again on a full allowance, and End Turn
+            // mid-animation ran the capture code below with an AI as CurrentPlayer.
+            _unitMoveAnimating = true;
+            try
+            {
+                await AnimateUnitMovement(unit, path);
+            }
+            finally
+            {
+                _unitMoveAnimating = false;
+            }
 
             unit.MovementPoints -= totalCost;
             if (unit.MovementPoints < 1.0)
@@ -3604,6 +3968,7 @@ namespace EmpireGame
                 int minesGained3 = game.TransferConnectedMines(capturedStructure, oldOwner, game.CurrentPlayer);
                 string mineMsg3 = minesGained3 > 0 ? $" ({minesGained3} connected mine(s) also transferred)" : "";
                 AddMessage($"🏰 You captured and renamed it {capturedStructure.GetName()}!{mineMsg3}", MessageType.Success);
+                Effects.CapturePulse(destination, MapRenderer.PlayerColor(unit.OwnerId));
             }
 
             SelectUnit(unit);
@@ -3617,6 +3982,7 @@ namespace EmpireGame
         {
             for (int i = 1; i < path.Count; i++)
             {
+                TilePosition from = unit.Position;
                 Tile oldTile = game.Map.GetTile(unit.Position);
                 oldTile.Units.Remove(unit);
 
@@ -3624,8 +3990,121 @@ namespace EmpireGame
                 Tile newTile = game.Map.GetTile(path[i]);
                 newTile.Units.Add(unit);
 
+                await SlideUnitAsync(unit, from, path[i], SlideMilliseconds);
+            }
+
+            EndSlide();
+            RenderMap();
+        }
+
+        // ───────── sliding a unit between tiles ─────────
+        // The model always moves a whole tile at once. To show the move, the map is rendered
+        // with the unit left out and a WPF copy of its picture travels from the old tile to
+        // the new one above the map. The same element is reused for every step of one move.
+
+        private const int SlideMilliseconds = 130;
+        private Unit _slidingUnit;
+        private FrameworkElement _slidingVisual;
+        private MapEffects _mapEffects;
+
+        private MapEffects Effects => _mapEffects ??= new MapEffects(() => EffectsLayer, () => TILE_SIZE);
+
+        private bool IsVisibleToHuman(TilePosition position) =>
+            game.Players[0].FogOfWar.TryGetValue(position, out VisibilityLevel level) && level == VisibilityLevel.Visible;
+
+        private async Task SlideUnitAsync(Unit unit, TilePosition from, TilePosition to, int milliseconds)
+        {
+            // Nothing to slide for a unit entering or leaving storage, or one the player cannot see
+            if (from.X < 0 || to.X < 0 || milliseconds <= 0 || !(IsVisibleToHuman(from) || IsVisibleToHuman(to)))
+            {
+                EndSlide();
                 RenderMap();
-                await Task.Delay(150); // 150ms between steps
+                return;
+            }
+
+            if (!ReferenceEquals(_slidingUnit, unit))
+            {
+                EndSlide();
+                _slidingUnit = unit;
+                _slidingVisual = CreateUnitVisual(unit);
+                Canvas.SetLeft(_slidingVisual, from.X * TILE_SIZE);
+                Canvas.SetTop(_slidingVisual, from.Y * TILE_SIZE);
+                EffectsLayer.Children.Add(_slidingVisual);
+            }
+
+            RenderMap(); // the unit is left out of the bitmap while it slides
+
+            var finished = new TaskCompletionSource<bool>();
+            var duration = TimeSpan.FromMilliseconds(milliseconds);
+            var moveX = new System.Windows.Media.Animation.DoubleAnimation(from.X * TILE_SIZE, to.X * TILE_SIZE, duration);
+            var moveY = new System.Windows.Media.Animation.DoubleAnimation(from.Y * TILE_SIZE, to.Y * TILE_SIZE, duration);
+            moveY.Completed += (s, e) => finished.TrySetResult(true);
+            _slidingVisual.BeginAnimation(Canvas.LeftProperty, moveX);
+            _slidingVisual.BeginAnimation(Canvas.TopProperty, moveY);
+            await finished.Task;
+        }
+
+        // Ends a slide: the unit goes back to being drawn by the map. Callers render afterwards.
+        private void EndSlide()
+        {
+            if (_slidingVisual != null)
+            {
+                EffectsLayer.Children.Remove(_slidingVisual);
+                _slidingVisual = null;
+            }
+            _slidingUnit = null;
+        }
+
+        // The unit as the map draws it: owner ring behind, sprite centred, one tile square.
+        private FrameworkElement CreateUnitVisual(Unit unit)
+        {
+            var host = new Grid { Width = TILE_SIZE, Height = TILE_SIZE, IsHitTestVisible = false };
+            BitmapSource picture = mapRenderer.GetUnitImage(unit, game.Players[0], out bool ringed, out System.Windows.Media.Color ownerColor);
+
+            if (ringed)
+            {
+                double diameter = mapRenderer.OwnerRingDiameter;
+                host.Children.Add(new System.Windows.Shapes.Ellipse
+                {
+                    Width = diameter,
+                    Height = diameter,
+                    Stroke = new SolidColorBrush(ownerColor),
+                    StrokeThickness = 3,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            }
+
+            if (picture != null)
+            {
+                host.Children.Add(new System.Windows.Controls.Image
+                {
+                    Source = picture,
+                    Width = picture.PixelWidth,
+                    Height = picture.PixelHeight,
+                    Stretch = Stretch.None,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            }
+            return host;
+        }
+
+        // A hit on a base, city or mine, shown on the map (it was only a log line before).
+        private void ShowStructureHit(TilePosition position, CombatResult result)
+        {
+            if (!IsVisibleToHuman(position))
+                return;
+
+            if (result.DamageDealt > 0)
+            {
+                if (result.StructureDestroyed || result.Attacker is Bomber) Effects.Blast(position);
+                else Effects.Impact(position);
+                Effects.FloatingText(position, $"-{result.DamageDealt}", System.Windows.Media.Color.FromRgb(255, 96, 80));
+            }
+            else
+            {
+                Effects.FloatingText(position, "MISS", System.Windows.Media.Color.FromRgb(200, 208, 220));
             }
         }
 
@@ -3883,6 +4362,29 @@ namespace EmpireGame
 
             // Render the map to show the satellite
             RenderMap();
+
+            // More than one may have finished building this turn.
+            PromptForGeosyncPlacement();
+        }
+
+        // A Geosynchronous Satellite leaves production off-map at (-1,-1) and waits for the
+        // player to choose its station. Nothing used to start that choice, so the satellite
+        // was paid for and never appeared. Called whenever the human regains control.
+        private void PromptForGeosyncPlacement()
+        {
+            if (isSelectingGeosyncLocation || game.HasSurrendered)
+                return;
+
+            GeosynchronousSatellite pending = game.Players[0].Units
+                .OfType<GeosynchronousSatellite>()
+                .FirstOrDefault(s => s.Position.X < 0 && s.Life > 0);
+            if (pending == null)
+                return;
+
+            geosyncToPlace = pending;
+            isSelectingGeosyncLocation = true;
+            MapCanvas.Cursor = Cursors.Cross;
+            AddMessage("🛰️ Geosynchronous Satellite ready for launch — click any tile on the map to station it.", MessageType.Info);
         }
 
         private void HandleBomberTargetSelection(TilePosition targetPos)
@@ -4188,7 +4690,7 @@ namespace EmpireGame
 
         private void ClearReticle()
         {
-            foreach (var el in _reticleElements) MapCanvas.Children.Remove(el);
+            foreach (var el in _reticleElements) EffectsLayer.Children.Remove(el);
             _reticleElements.Clear();
             _lastReticleTile = new TilePosition(-1, -1);
         }
@@ -4238,7 +4740,8 @@ namespace EmpireGame
 
         private async void EndTurnButton_Click(object sender, RoutedEventArgs e)
         {
-            if (game.HasSurrendered)
+            // Not while orders or a move are still animating, and not during an AI turn
+            if (game.HasSurrendered || !IsHumanInputAllowed())
                 return;
 
             // Check if any units still have movement points remaining
@@ -4279,7 +4782,7 @@ namespace EmpireGame
             while (game.ProductionMessages.Count > 0)
             {
                 string message = game.ProductionMessages.Dequeue();
-                AddMessage(message, MessageType.Success);
+                AddEngineMessage(message);
             }
 
             AddMessage($"=== Turn {game.TurnNumber} begins ===", MessageType.Success);
@@ -4314,7 +4817,7 @@ namespace EmpireGame
                 while (game.ProductionMessages.Count > 0)
                 {
                     string message = game.ProductionMessages.Dequeue();
-                    AddMessage(message, MessageType.Success);
+                    AddEngineMessage(message);
                 }
 
                 // For AI players, auto-place any unplaced geosync satellites
@@ -4361,7 +4864,18 @@ namespace EmpireGame
             while (game.PendingCombatReplays.Count > 0)
             {
                 CombatResult pendingCombat = game.PendingCombatReplays.Dequeue();
-                if (pendingCombat.Defender == null) continue; // structure-only hit, no unit to animate
+                if (pendingCombat.Defender == null)
+                {
+                    // A hit on a structure (AI attack or bombing run): no unit to show in
+                    // the combat window, so play it on the map where it landed.
+                    if (pendingCombat.DefendingStructure != null)
+                    {
+                        RenderMap();
+                        ShowStructureHit(pendingCombat.DefendingStructure.Position, pendingCombat);
+                        await Task.Delay(450);
+                    }
+                    continue;
+                }
                 RenderMap();
                 CombatWindow combatWindow = new CombatWindow(pendingCombat, game.Players, allowRetreat: false);
                 combatWindow.Owner = this;
@@ -4381,29 +4895,13 @@ namespace EmpireGame
             // Auto-select the first unit with movement so the player is oriented immediately
             currentUnitIndex = 0;
             NextUnitButton_Click(null, null);
+
+            // A geosync satellite that finished building this round needs a station
+            PromptForGeosyncPlacement();
         }
-        private void RenderMapFromHumanPerspective()
-        {
-            Player humanPlayer = game.Players[0];
-            WriteableBitmap bitmap = mapRenderer.RenderMap(humanPlayer, selectedUnit, selectedStructure);
-
-            MapCanvas.Width = bitmap.PixelWidth;
-            MapCanvas.Height = bitmap.PixelHeight;
-
-            MapCanvas.Children.Clear();
-
-            Image image = new System.Windows.Controls.Image
-            {
-                Source = bitmap,
-                Width = bitmap.PixelWidth,
-                Height = bitmap.PixelHeight
-            };
-
-            Canvas.SetZIndex(image, 10);
-            MapCanvas.Children.Add(image);
-
-            // REMOVED: RenderResourceIcons(humanPlayer);
-        }
+        // Kept as a name for the automatic-order callers. It used to be a second copy of
+        // RenderMap that had drifted (it dropped the mine markers and supply lines).
+        private void RenderMapFromHumanPerspective() => RenderMap();
 
         private void SaveGameButton_Click(object sender, RoutedEventArgs e)
         {
@@ -4450,7 +4948,7 @@ namespace EmpireGame
             CarrierContentsList.Items.Clear();
             foreach (AirUnit aircraft in carrier.DockedAircraft)
             {
-                CarrierContentsList.Items.Add($"{aircraft.GetName()} - Fuel: {aircraft.Fuel}/{aircraft.MaxFuel}");
+                CarrierContentsList.Items.Add(MakeUnitRow(aircraft, null));
             }
         }
 
@@ -4473,7 +4971,7 @@ namespace EmpireGame
             CarrierContentsList.Items.Clear();
             foreach (LandUnit embarkedUnit in transport.EmbarkedUnits)
             {
-                CarrierContentsList.Items.Add($"{embarkedUnit.GetName()} - Life: {embarkedUnit.Life}/{embarkedUnit.MaxLife}");
+                CarrierContentsList.Items.Add(MakeUnitRow(embarkedUnit, null));
             }
         }
 
@@ -4847,6 +5345,13 @@ namespace EmpireGame
             if (CircularSkipButton != null) CircularSkipButton.IsEnabled = true;
             if (CircularSleepButton != null) CircularSleepButton.IsEnabled = true;
             if (CircularSentryButton != null) CircularSentryButton.IsEnabled = true;
+            // These four are disabled by DisableGameControls and nothing else ever turns
+            // them back on (the other structure buttons are re-evaluated on selection),
+            // so a new game after a surrender had no Land, RTB, Submerge or Wake Up.
+            if (CircularWakeUpButton != null) CircularWakeUpButton.IsEnabled = true;
+            if (CircularLandButton != null) CircularLandButton.IsEnabled = true;
+            if (CircularRTBButton != null) CircularRTBButton.IsEnabled = true;
+            if (CircularSubmergeButton != null) CircularSubmergeButton.IsEnabled = true;
 
             // Re-enable structure commands
             if (BuildUnitButton != null) BuildUnitButton.IsEnabled = true;
@@ -4917,7 +5422,7 @@ namespace EmpireGame
             foreach (var rt in ResourceRegistry.Currencies)
             {
                 var def = ResourceRegistry.Get(rt);
-                var chip = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 15, 0) };
+                var chip = new StackPanel { Orientation = Orientation.Horizontal };
 
                 var icon = new Image { Width = 20, Height = 20, Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
                 try { icon.Source = new BitmapImage(new Uri(def.IconPath, UriKind.Relative)); } catch { }
@@ -4945,7 +5450,18 @@ namespace EmpireGame
                     VerticalAlignment = VerticalAlignment.Center
                 });
 
-                ResourcePanel.Children.Add(chip);
+                ResourcePanel.Children.Add(new Border
+                {
+                    Child = chip,
+                    CornerRadius = new CornerRadius(13),
+                    Padding = new Thickness(10, 3, 12, 3),
+                    Margin = new Thickness(0, 0, 8, 0),
+                    Background = (System.Windows.Media.Brush)FindResource("SurfaceAltBrush"),
+                    BorderBrush = (System.Windows.Media.Brush)FindResource("BorderStrongBrush"),
+                    BorderThickness = new Thickness(1),
+                    ToolTip = $"{def.DisplayName}: stockpile and income per turn",
+                    VerticalAlignment = VerticalAlignment.Center
+                });
             }
         }
 
@@ -4954,7 +5470,27 @@ namespace EmpireGame
         // and a click during the AI's turn treated the human's own units as enemies.
         private bool _autoOrdersRunning = false;
 
-        private bool IsHumanInputAllowed() => !game.CurrentPlayer.IsAI && !_autoOrdersRunning;
+        private bool _unitMoveAnimating = false;
+
+        private bool IsHumanInputAllowed() => !game.CurrentPlayer.IsAI && !_autoOrdersRunning && !_unitMoveAnimating;
+
+        // One guard for the whole right-hand panel (unit and structure commands, Build,
+        // civic upgrades, End Turn). Its buttons act on game.CurrentPlayer, so a click
+        // during an AI's turn charged the AI, and End Turn during an animation dropped
+        // the orders still waiting to run. Swallow the input instead of guarding each
+        // handler. The mouse wheel still scrolls the panel.
+        private void SidePanel_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (!IsHumanInputAllowed())
+                e.Handled = true;
+        }
+
+        private void SidePanel_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            // Space and Enter press whichever button has keyboard focus
+            if ((e.Key == Key.Space || e.Key == Key.Enter) && !IsHumanInputAllowed())
+                e.Handled = true;
+        }
 
         private async Task ProcessAutomaticOrdersWithVisuals()
         {
@@ -4998,7 +5534,10 @@ namespace EmpireGame
                     continue;
                 }
 
-                // Process the order with visual updates
+                // Process the order with visual updates. The engine moves the unit one tile,
+                // then calls back; each callback slides the unit from where it was to where
+                // it now is. AnimationDelay still sets the total time per step.
+                TilePosition slideFrom = order.Unit.Position;
                 (bool shouldContinue, bool enemySpotted) = await game.ProcessAutomaticOrder(
                     order,
                     (unit) =>
@@ -5008,16 +5547,20 @@ namespace EmpireGame
                     },
                     async () =>
                     {
-                        // Render callback - update the display
-                        RenderMapFromHumanPerspective();
+                        TilePosition slideTo = order.Unit.Position;
+                        int slide = Math.Min(SlideMilliseconds + 50, gameSettings.AnimationDelay);
+                        await SlideUnitAsync(order.Unit, slideFrom, slideTo, slide);
+                        slideFrom = slideTo;
 
-                        // Allow UI to update
-                        await System.Windows.Application.Current.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Render);
-
-                        // Now delay to show the movement (increased to 1 second)
-                        await Task.Delay(gameSettings.AnimationDelay);
+                        int pause = gameSettings.AnimationDelay - slide;
+                        if (pause > 0)
+                            await Task.Delay(pause);
                     }
                 );
+
+                // Hand the unit back to the map before the next order starts
+                EndSlide();
+                RenderMapFromHumanPerspective();
 
 
                 if (enemySpotted)
@@ -5031,6 +5574,11 @@ namespace EmpireGame
                     game.AutomaticOrdersQueue.Enqueue(order);
                 }
             }
+
+            // An aircraft that just landed by order is now in a hangar, off-map — don't
+            // leave it selected, or the unit panel's commands act on a unit with no tile.
+            if (selectedUnit != null && selectedUnit.Position.X < 0)
+                ClearSelection();
 
             // Final render after all movements
             RenderMapFromHumanPerspective();
@@ -5055,30 +5603,33 @@ namespace EmpireGame
 
         private void AddMessage(string message, MessageType type = MessageType.Info)
         {
-            SolidColorBrush brush = type switch
-            {
-                MessageType.Success => System.Windows.Media.Brushes.LimeGreen,
-                MessageType.Warning => System.Windows.Media.Brushes.Orange,
-                MessageType.Error => System.Windows.Media.Brushes.Red,
-                MessageType.Combat => System.Windows.Media.Brushes.Yellow,
-                MessageType.Critical => System.Windows.Media.Brushes.Magenta,
-                _ => System.Windows.Media.Brushes.White
-            };
-
             messageLog.AddMessage(message, type);
 
             // Update the UI display
             UpdateMessageLog();
         }
 
+        // A message queued by the engine (Game.ProductionMessages). These carry no type, so
+        // the log works it out from the message's leading emoji instead of showing a death
+        // or a warning in the same green as "unit completed".
+        private void AddEngineMessage(string message)
+        {
+            messageLog.AddMessage(message, MessageType.Production, inferType: true);
+            UpdateMessageLog();
+        }
+
         private void UpdateMessageLog()
         {
-            MessageLogItems.ItemsSource = null;
-            MessageLogItems.ItemsSource = messageLog.GetMessages();
-            MessageCountText.Text = $"[{messageLog.GetMessages().Count}]";
+            // The view is bound to the log's own collection, once per game. It used to be
+            // handed a fresh copy of up to 1000 messages on every single message.
+            if (!ReferenceEquals(MessageLogItems.ItemsSource, messageLog.Items))
+            {
+                MessageLogItems.ItemsSource = messageLog.Items;
+                MessageLogItems.FontSize = messageLogFontSize;
+            }
+            MessageCountText.Text = $"[{messageLog.Items.Count}]";
 
             // Auto-scroll to bottom
-            MessageScrollViewer.UpdateLayout();
             MessageScrollViewer.ScrollToEnd();
         }
 
@@ -5215,7 +5766,7 @@ namespace EmpireGame
 
             // Create unit via Game so it gets a proper ID and upgrades applied
             var unit = (Unit)Activator.CreateInstance(unitType);
-            unit.UnitId = game.Players.SelectMany(p => p.Units).Max(u => u.UnitId) + 1;
+            unit.UnitId = game.NextUnitId();
             unit.Position = pos;
             unit.OwnerId = human.PlayerId;
             game.ApplyMilitaryUpgrades(unit, human.PlayerId);
@@ -5293,7 +5844,7 @@ namespace EmpireGame
                 return $"❌ Unknown satellite type '{typeName}'. Valid: asat, polar, horizontal, vertical, right, left, geosync";
 
             Player human = game.Players[0];
-            int newId = human.Units.Count > 0 ? human.Units.Max(u => u.UnitId) + 1 : 1;
+            int newId = game.NextUnitId();
 
             if (typeName.Equals("asat", StringComparison.OrdinalIgnoreCase))
             {
@@ -5362,7 +5913,7 @@ namespace EmpireGame
                 StrokeDashArray = new System.Windows.Media.DoubleCollection { 4, 2 },
                 Opacity = 1.0
             };
-            MapCanvas.Children.Add(trail);
+            EffectsLayer.Children.Add(trail);
             await Task.Delay(400);
 
             var trailFade = new System.Windows.Media.Animation.DoubleAnimation(1.0, 0.0, TimeSpan.FromMilliseconds(400));
@@ -5372,7 +5923,7 @@ namespace EmpireGame
             await Task.Delay(150);
             await ShowSatelliteExplosion(ax, ay, 40, System.Windows.Media.Color.FromRgb(255, 220, 0));
 
-            MapCanvas.Children.Remove(trail);
+            EffectsLayer.Children.Remove(trail);
 
             string attackerName = game.Players.FirstOrDefault(p => p.PlayerId == asatOwnerId)?.Name ?? "Unknown";
             string targetName = game.Players.FirstOrDefault(p => p.PlayerId == targetOwnerId)?.Name ?? "Unknown";
@@ -5394,7 +5945,7 @@ namespace EmpireGame
             };
             Canvas.SetLeft(ring, cx - 4);
             Canvas.SetTop(ring, cy - 4);
-            MapCanvas.Children.Add(ring);
+            EffectsLayer.Children.Add(ring);
 
             var tcs = new TaskCompletionSource<bool>();
             var start = DateTime.UtcNow;
@@ -5409,7 +5960,7 @@ namespace EmpireGame
                 if (t >= 1.0)
                 {
                     timer.Stop();
-                    MapCanvas.Children.Remove(ring);
+                    EffectsLayer.Children.Remove(ring);
                     tcs.TrySetResult(true);
                     return;
                 }
@@ -5437,7 +5988,7 @@ namespace EmpireGame
 
         private void RecreateMapRenderer()
         {
-            mapRenderer = new MapRenderer(game, TILE_SIZE);
+            mapRenderer = new MapRenderer(game, TILE_SIZE) { ShowGrid = showGrid };
         }
 
         public class SatelliteProductionOrder : UnitProductionOrder
@@ -5524,26 +6075,13 @@ namespace EmpireGame
             }
         }
 
+        // Rows inherit their font size from the list, so one assignment restyles every
+        // message, including ones added later. (The old code set each row's TextBlock by
+        // hand, which the next message undid.)
         private void UpdateMessageLogFontSize()
         {
             if (MessageLogItems != null)
-            {
-                foreach (object? item in MessageLogItems.Items)
-                {
-                    ContentPresenter? container = MessageLogItems.ItemContainerGenerator.ContainerFromItem(item) as ContentPresenter;
-                    if (container != null)
-                    {
-                        TextBlock? textBlock = FindVisualChild<TextBlock>(container);
-                        if (textBlock != null)
-                        {
-                            textBlock.FontSize = messageLogFontSize;
-                        }
-                    }
-                }
-
-                // Force refresh
-                MessageLogItems.Items.Refresh();
-            }
+                MessageLogItems.FontSize = messageLogFontSize;
         }
 
         // Helper method to find visual children
@@ -5620,7 +6158,7 @@ namespace EmpireGame
                 return;
             }
 
-            var newMiner = new Miner { OwnerId = game.CurrentPlayer.PlayerId, MovementPoints = 0 };
+            var newMiner = new Miner { UnitId = game.NextUnitId(), OwnerId = game.CurrentPlayer.PlayerId, MovementPoints = 0 };
             TilePosition pos = FindAdjacentEmptyTile(mine.Position, newMiner); // terrain-aware: no miners on water
             if (pos.X == -1)
             {
@@ -5659,7 +6197,7 @@ namespace EmpireGame
 
             void Set(System.Windows.Controls.Button b, bool owned, string label, int cost, bool extraOk = true)
             {
-                b.Content = owned ? $"{label} ✓" : $"{label} ({cost}👥)";
+                b.Content = MakeUpgradeContent(label, owned, ("People", cost));
                 b.IsEnabled = own && !owned && extraOk && (pop - cost >= 1);
             }
 
@@ -5670,24 +6208,80 @@ namespace EmpireGame
             Set(UpgTreasuryButton, s.HasTreasury, "Treasury", CostTreasury);
             Set(UpgMilitary1Button, p.HasMilitary1, "Military I", CostMilitary1);
 
-            UpgMilitary2Button.Content = p.HasMilitary2 ? "Military II ✓" : $"Military II ({CostMilitary2}👥+{SteelCostMilitary2}⚙️)";
+            UpgMilitary2Button.Content = MakeUpgradeContent("Military II", p.HasMilitary2, ("People", CostMilitary2), ("Gear", SteelCostMilitary2));
+            UpgMilitary2Button.ToolTip = $"Costs {CostMilitary2} populace and {SteelCostMilitary2} steel";
             UpgMilitary2Button.IsEnabled = own && !p.HasMilitary2 && p.HasMilitary1 &&
                                            p.GetResource(ResourceType.Steel) >= SteelCostMilitary2 &&
                                            (pop - CostMilitary2 >= 1);
 
-            UpgHighTechButton.Content = p.HasHighTechnology
-                ? "High Tech ✓"
-                : $"High Tech ({CostHighTechnology}👥+{OilCostHighTechnology}🛢️)";
+            UpgHighTechButton.Content = MakeUpgradeContent("High Tech", p.HasHighTechnology, ("People", CostHighTechnology), ("Drop", OilCostHighTechnology));
+            UpgHighTechButton.ToolTip = $"Costs {CostHighTechnology} populace and {OilCostHighTechnology} oil";
             UpgHighTechButton.IsEnabled = own && !p.HasHighTechnology &&
                                           p.GetResource(ResourceType.Oil) >= OilCostHighTechnology &&
                                           (pop - CostHighTechnology >= 1);
 
-            UpgConscriptButton.Content = $"Conscript ({CostConscript}👥)";
+            UpgConscriptButton.Content = MakeUpgradeContent("Conscript", false, ("People", CostConscript));
             UpgConscriptButton.IsEnabled = own && (pop - CostConscript >= 1);
 
-            UpgRepairButton.Content = s.Life < s.MaxLife ? $"Repair ({CostRepair}👥)" : "Repair ✓";
+            UpgRepairButton.Content = MakeUpgradeContent("Repair", s.Life >= s.MaxLife, ("People", CostRepair));
             UpgRepairButton.IsEnabled = own && s.Life < s.MaxLife && (pop - CostRepair >= 1);
         }
+
+        /// <summary>
+        /// Developer aid for the render-preview switch: fills the log with one message of
+        /// each kind and opens an info panel, so a still of the window shows them.
+        /// </summary>
+        internal void PrepareForPreview(bool showStructure)
+        {
+            AddMessage("=== Turn 7 begins ===", MessageType.Success);
+            AddMessage("Fighter landed and refueled at Aldershot", MessageType.Success);
+            AddMessage("📍 Waypoint set → (41,18). Tank will advance over multiple turns.", MessageType.Info);
+            AddMessage("⚔️ Your veteran tank was destroyed by army!", MessageType.Combat);
+            AddMessage("🏰 You captured Port Royal! (2 connected mine(s) also transferred)", MessageType.Success);
+            AddMessage("Not enough movement points to attack! Need 2, have 0.5", MessageType.Warning);
+            AddMessage("💥 Enemy mine destroyed!", MessageType.Success);
+            AddEngineMessage("💀 Fighter lost with the carrier.");
+            AddEngineMessage("⚠ Airport at Aldershot full — Bomber is circling overhead.");
+            AddEngineMessage("🛰️ Orbiting Satellite launched! (Horizontal orbit)");
+            AddEngineMessage("🚛 3 units in transit to Aldershot — 2 turns remaining.");
+            AddEngineMessage("🔴 FULL SIEGE declared on Aldershot! No resources will be earned while surrounded.");
+            AddEngineMessage("📻 EAGLE FLIGHT, you are go for bombing run. Target: (30,12). Godspeed.");
+
+            Player human = game.Players[0];
+            Structure home = human.Structures.FirstOrDefault(st => st is City || st is Base);
+            if (showStructure && home != null)
+            {
+                home.Life = home.MaxLife * 2 / 3;
+                home.IsUnderFullSiege = true;
+                home.Population = 23;
+                if (home is City city)
+                {
+                    city.Airport.Add(new Fighter { OwnerId = 0, Fuel = 4 });
+                    city.Airport.Add(new Bomber { OwnerId = 0 });
+                    city.MotorPool.Add(new Tank { OwnerId = 0, Life = 1, IsVeteran = true });
+                    city.Barracks.Add(new Army { OwnerId = 0 });
+                    city.Barracks.Add(new Sapper { OwnerId = 0, Life = 6 });
+                    city.ProductionQueue.Enqueue(new UnitProductionOrder(typeof(Tank), "Tank"));
+                    city.ProductionQueue.Enqueue(new UnitProductionOrder(typeof(Fighter), "Fighter"));
+                    city.CurrentProductionProgress = 18;
+                }
+                SelectStructure(home);
+            }
+            else
+            {
+                Unit unit = human.Units.FirstOrDefault(u => u.Position.X >= 0);
+                if (unit != null)
+                {
+                    unit.IsVeteran = true;
+                    unit.Life = Math.Max(1, unit.MaxLife - 1);
+                    SelectUnit(unit);
+                }
+            }
+            RenderMap();
+        }
+
+        /// <summary>The game behind this window, for the developer preview switches.</summary>
+        internal Game PreviewGame => game;
 
         private void AfterUpgrade()
         {

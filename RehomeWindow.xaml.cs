@@ -42,7 +42,13 @@ namespace EmpireGame
                 foreach (var u in units)
                 {
                     _units.Add(u);
-                    UnitsList.Items.Add($"{u.GetName()}  [{location}]  Life:{u.Life}/{u.MaxLife}");
+                    // A ListBoxItem per unit, tagged with the unit, so the selection can be
+                    // read from SelectedItems (see GetSelectedUnits).
+                    UnitsList.Items.Add(new ListBoxItem
+                    {
+                        Content = $"{u.GetName()}  [{location}]  Life:{u.Life}/{u.MaxLife}",
+                        Tag = u
+                    });
                 }
             }
 
@@ -179,19 +185,15 @@ namespace EmpireGame
         public int TransitTurns => _turnsToArrive;
         private int _turnsToArrive;
 
-        // Map selection back to units by row index. Items.IndexOf on the display
-        // string returns the first match, so two identically-labeled units would
-        // resolve to the same unit twice.
+        // Map the selection back to units through each row's Tag. Two rows can carry the
+        // same label, so the label cannot identify a unit; and asking the item-container
+        // generator for each row's container missed every row scrolled out of view
+        // (the list is virtualised), so those units were silently left behind.
         private List<Unit> GetSelectedUnits()
         {
-            var selected = new List<Unit>();
-            for (int i = 0; i < UnitsList.Items.Count && i < _units.Count; i++)
-            {
-                var container = UnitsList.ItemContainerGenerator.ContainerFromIndex(i) as ListBoxItem;
-                if (container?.IsSelected == true)
-                    selected.Add(_units[i]);
-            }
-            return selected;
+            var chosen = new HashSet<Unit>(
+                UnitsList.SelectedItems.OfType<ListBoxItem>().Select(item => item.Tag).OfType<Unit>());
+            return _units.Where(chosen.Contains).ToList(); // keep list order
         }
 
         private void RemoveFromSource(Unit unit)
