@@ -43,9 +43,26 @@ namespace EmpireGame
 
         public void SetPlaystyle(AIPlaystyle newPlaystyle) => playstyle = newPlaystyle;
 
+        /// <summary>
+        /// Every tile-to-tile move made during the last ExecuteAITurn, in order. The AI's
+        /// turn runs all at once with nothing drawn; the window replays these afterwards so
+        /// the player can see what moved (it shows only the steps the player could see).
+        /// A unit leaving storage is recorded as moving out of its structure's tile, and one
+        /// boarding a transport as moving onto the transport's tile.
+        /// </summary>
+        public List<(Unit Unit, TilePosition From, TilePosition To)> MovesThisTurn { get; } =
+            new List<(Unit, TilePosition, TilePosition)>();
+
+        private void RecordMove(Unit unit, TilePosition from, TilePosition to)
+        {
+            if (from.X >= 0 && to.X >= 0 && !from.Equals(to))
+                MovesThisTurn.Add((unit, from, to));
+        }
+
         public void ExecuteAITurn(Player aiPlayer, Action<string, MessageType> onMessage = null)
         {
             messageCallback = onMessage;
+            MovesThisTurn.Clear();
             if (aiPlayer.Personality != null) playstyle = aiPlayer.Personality.Playstyle;
 
             SurveyLandmasses(aiPlayer);
@@ -122,6 +139,7 @@ namespace EmpireGame
                     if (pos == null) break;
                     barracks.Remove(m);
                     m.Position = pos.Value;
+                    RecordMove(m, s.Position, pos.Value);
                     game.Map.GetTile(pos.Value).Units.Add(m);
                 }
             }
@@ -437,6 +455,7 @@ namespace EmpireGame
 
                     unit.Position = pos;
                     game.Map.GetTile(pos).Units.Add(unit);
+                    RecordMove(unit, s.Position, pos);
                 }
 
                 // Aircraft and ships are stored in their own lists, and nothing used to
@@ -452,6 +471,7 @@ namespace EmpireGame
                     plane.HomeBaseId = -1;       // airborne: burns fuel from here on
                     plane.Fuel = plane.MaxFuel;
                     plane.Position = pos;
+                    RecordMove(plane, s.Position, pos);
                     game.Map.GetTile(pos).Units.Add(plane);
                 }
 
@@ -465,6 +485,7 @@ namespace EmpireGame
 
                         navalBase.Shipyard.Remove(ship);
                         ship.Position = pos;
+                        RecordMove(ship, s.Position, pos);
                         game.Map.GetTile(pos).Units.Add(ship);
                     }
                 }
@@ -781,8 +802,12 @@ namespace EmpireGame
                 {
                     if (!transport.CanLoad()) break;
                     if (Distance(troop.Position, transport.Position) > 1) continue;
+                    TilePosition quayside = troop.Position;
                     if (game.BoardTransport(troop, transport))
+                    {
                         ferryBusy.Add(troop);
+                        RecordMove(troop, quayside, transport.Position);
+                    }
                 }
 
                 // 3. Sail once there is a worthwhile load, or nobody else is coming.
@@ -825,6 +850,7 @@ namespace EmpireGame
                     .FirstOrDefault(p => targetLandmasses.Contains(LandmassAt(p.Value)));
                 if (shore != null && game.UnloadFromTransport(transport, passenger, shore.Value))
                 {
+                    RecordMove(passenger, transport.Position, shore.Value);
                     ferryBusy.Add(passenger);
                     landed++;
                 }
@@ -1484,6 +1510,7 @@ namespace EmpireGame
                 {
                     // Advance into the defender's tile
                     oldTile.Units.Remove(attacker);
+                    RecordMove(attacker, attacker.Position, defender.Position);
                     attacker.Position = defender.Position;
                     defenderTile.Units.Add(attacker);
                     defenderTile.OwnerId = attacker.OwnerId;
@@ -1605,6 +1632,7 @@ namespace EmpireGame
 
                 var oldTile = game.Map.GetTile(unit.Position);
                 oldTile.Units.Remove(unit);
+                RecordMove(unit, unit.Position, path[step]);
                 unit.Position = path[step];
                 nextTile.Units.Add(unit);
                 nextTile.OwnerId = unit.OwnerId;
@@ -1703,6 +1731,7 @@ namespace EmpireGame
             if (tile.CanUnitEnter(unit) && !tile.Units.Any(u => !(u is Satellite)) && tile.MovementCost <= unit.MovementPoints)
             {
                 game.Map.GetTile(unit.Position).Units.Remove(unit);
+                RecordMove(unit, unit.Position, target);
                 unit.Position = target;
                 unit.MovementPoints -= tile.MovementCost;
                 tile.Units.Add(unit);

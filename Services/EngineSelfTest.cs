@@ -33,6 +33,7 @@ namespace EmpireGame
             Section("Land masses", Landmasses);
             Section("AI carries troops across water", AiCrossing);
             Section("Combat odds and fight length", CombatOdds);
+            Section("AI moves are recorded for replay", AiMoveRecording);
 
             report.AppendLine();
             report.AppendLine(failures == 0 ? "ALL CHECKS PASSED" : $"{failures} CHECK(S) FAILED");
@@ -294,6 +295,61 @@ namespace EmpireGame
             Check(slog.unresolved > 0, $"evenly matched 3-life ships often break off with both afloat ({slog.unresolved} of {fights})");
             Check(slog.flaggedWhileAlive == 0, "a fight that breaks off names no winner");
             Check(slog.promotedWithoutKill == 0, "and promotes nobody to veteran");
+        }
+
+        // The replay can only be as good as the record: every change of position an AI unit
+        // makes in a turn must appear in MovesThisTurn, in order, with no gaps.
+        private static void AiMoveRecording()
+        {
+            Game game = TwoIslands();
+            AddCity(game, 1, 1, 2);
+            AddCity(game, 0, 10, 2);
+            Place(game, new Army(), 1, 2, 1);
+            Place(game, new Army(), 1, 2, 2);
+            Place(game, new Tank(), 1, 2, 3);
+            Place(game, new Transport(), 1, 4, 3);
+            foreach (Player p in game.Players) p.UpdateVision(game.Map);
+
+            var ai = new AIController(game, AIPlaystyle.Balanced);
+            int turnsChecked = 0, totalMoves = 0;
+            bool everyChangeRecorded = true, everyChainUnbroken = true, everyStepAdjacent = true;
+
+            for (int turn = 1; turn <= 8; turn++)
+            {
+                var before = game.Players[1].Units.ToDictionary(u => u, u => u.Position);
+
+                game.CurrentPlayerIndex = 1;
+                ai.ExecuteAITurn(game.Players[1]);
+                turnsChecked++;
+                totalMoves += ai.MovesThisTurn.Count;
+
+                foreach (var unit in before.Keys)
+                {
+                    var mine = ai.MovesThisTurn.Where(m => ReferenceEquals(m.Unit, unit)).ToList();
+                    TilePosition start = before[unit], end = unit.Position;
+
+                    // A unit that was on the map and is now somewhere else on it must have a record
+                    if (start.X >= 0 && end.X >= 0 && !start.Equals(end) && mine.Count == 0)
+                        everyChangeRecorded = false;
+
+                    for (int i = 0; i < mine.Count; i++)
+                    {
+                        if (i > 0 && !mine[i].From.Equals(mine[i - 1].To)) everyChainUnbroken = false;
+                        if (Math.Max(Math.Abs(mine[i].From.X - mine[i].To.X), Math.Abs(mine[i].From.Y - mine[i].To.Y)) != 1)
+                            everyStepAdjacent = false;
+                    }
+                    if (mine.Count > 0 && start.X >= 0 && !mine[0].From.Equals(start)) everyChainUnbroken = false;
+                    if (mine.Count > 0 && end.X >= 0 && !mine[mine.Count - 1].To.Equals(end)) everyChainUnbroken = false;
+                }
+
+                game.NextTurn();
+                game.NextTurn();
+            }
+
+            Check(totalMoves > 0, $"moves were recorded ({totalMoves} over {turnsChecked} AI turns, including boarding, sailing and landing)");
+            Check(everyChangeRecorded, "every unit that changed tile has a record");
+            Check(everyChainUnbroken, "each unit's records run from where it started to where it ended, with no gap");
+            Check(everyStepAdjacent, "every recorded step is to a neighbouring tile");
         }
 
         private static bool IsStored(Player player, Unit unit) =>

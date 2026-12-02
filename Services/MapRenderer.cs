@@ -322,11 +322,12 @@ namespace EmpireGame
             System.Diagnostics.Debug.WriteLine($"Sprite loading complete. Icons will be scaled to fit tiles ({tileSize}x{tileSize})");
         }
 
-        /// <param name="hiddenUnit">
-        /// A unit to leave out of this render. While a unit slides between tiles it is drawn
+        /// <param name="hiddenUnits">
+        /// Units to leave out of this render. While a unit slides between tiles it is drawn
         /// by a WPF element above the map; drawing it here as well would show it twice.
         /// </param>
-        public WriteableBitmap RenderMap(Player currentPlayer, Unit selectedUnit = null, Structure selectedStructure = null, Unit hiddenUnit = null)
+        public WriteableBitmap RenderMap(Player currentPlayer, Unit selectedUnit = null, Structure selectedStructure = null,
+                                         ICollection<Unit> hiddenUnits = null)
         {
             this.selectedUnit = selectedUnit;
             this.selectedStructure = selectedStructure;
@@ -413,7 +414,7 @@ namespace EmpireGame
                                     int stackCount = 0;
                                     foreach (Unit candidate in tile.Units)
                                     {
-                                        if (ReferenceEquals(candidate, hiddenUnit)) continue;
+                                        if (hiddenUnits != null && hiddenUnits.Contains(candidate)) continue;
                                         if (candidate is Satellite) { overhead ??= candidate; continue; }
                                         if (stackCount == 0) shown = candidate;
                                         stackCount++;
@@ -437,7 +438,7 @@ namespace EmpireGame
                             }
 
                             // Highlight selected unit or structure (yellow border)
-                            if (selectedUnit != null && selectedUnit.Position.Equals(tilePos) && !ReferenceEquals(selectedUnit, hiddenUnit))
+                            if (selectedUnit != null && selectedUnit.Position.Equals(tilePos) && !(hiddenUnits != null && hiddenUnits.Contains(selectedUnit)))
                             {
                                 DrawHighlight(pBackBuffer, stride, x * tileSize, y * tileSize, Color.FromRgb(255, 255, 0));
                             }

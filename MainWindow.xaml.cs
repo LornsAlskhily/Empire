@@ -152,6 +152,7 @@ namespace EmpireGame
             _effectsLayer?.Children.Clear(); // nothing left playing from a previous game
             _slidingUnit = null;
             _slidingVisual = null;
+            _hiddenUnits.Clear();
 
             aiController = new AIController(game);
 
@@ -1411,7 +1412,7 @@ namespace EmpireGame
             // ALWAYS render from human player's perspective (Player 0)
             Player humanPlayer = game.Players[0];
 
-            WriteableBitmap bitmap = mapRenderer.RenderMap(humanPlayer, selectedUnit, selectedStructure, _slidingUnit);
+            WriteableBitmap bitmap = mapRenderer.RenderMap(humanPlayer, selectedUnit, selectedStructure, _hiddenUnits.Count > 0 ? _hiddenUnits : null);
 
             EnsureMapLayers();
 
@@ -4055,6 +4056,10 @@ namespace EmpireGame
         private const int SlideMilliseconds = 130;
         private Unit _slidingUnit;
         private FrameworkElement _slidingVisual;
+
+        // Units currently drawn by a WPF element above the map and so left out of the bitmap:
+        // the one sliding under the player's orders, and any being shown in an AI replay.
+        private readonly HashSet<Unit> _hiddenUnits = new HashSet<Unit>();
         private MapEffects _mapEffects;
 
         private MapEffects Effects => _mapEffects ??= new MapEffects(() => EffectsLayer, () => TILE_SIZE);
@@ -4076,6 +4081,7 @@ namespace EmpireGame
             {
                 EndSlide();
                 _slidingUnit = unit;
+                _hiddenUnits.Add(unit);
                 _slidingVisual = CreateUnitVisual(unit);
                 Canvas.SetLeft(_slidingVisual, from.X * TILE_SIZE);
                 Canvas.SetTop(_slidingVisual, from.Y * TILE_SIZE);
@@ -4091,7 +4097,7 @@ namespace EmpireGame
             moveY.Completed += (s, e) => finished.TrySetResult(true);
             _slidingVisual.BeginAnimation(Canvas.LeftProperty, moveX);
             _slidingVisual.BeginAnimation(Canvas.TopProperty, moveY);
-            await finished.Task;
+            await CompletedOrOverdue(finished.Task, milliseconds);
         }
 
         // Ends a slide: the unit goes back to being drawn by the map. Callers render afterwards.
@@ -4102,7 +4108,128 @@ namespace EmpireGame
                 EffectsLayer.Children.Remove(_slidingVisual);
                 _slidingVisual = null;
             }
+            if (_slidingUnit != null)
+                _hiddenUnits.Remove(_slidingUnit);
             _slidingUnit = null;
+        }
+
+        // ───────── replaying an AI player's moves ─────────
+        // An AI turn is computed in one go with nothing drawn; before this, the map simply
+        // changed and the player had to work out what had happened. The controller records
+        // each move, and this plays back the ones the player could see: every unit involved
+        // is first shown where it started, then each in turn slides along its steps. Space
+        // or Escape skips the rest. Combat replays still follow after all AI turns.
+
+        private bool _aiReplayRunning;
+        private bool _skipAiReplay;
+
+        private static Task AnimateTo(FrameworkElement visual, double fromX, double fromY, double toX, double toY, int milliseconds)
+        {
+            var finished = new TaskCompletionSource<bool>();
+            var duration = TimeSpan.FromMilliseconds(milliseconds);
+            var moveX = new System.Windows.Media.Animation.DoubleAnimation(fromX, toX, duration);
+            var moveY = new System.Windows.Media.Animation.DoubleAnimation(fromY, toY, duration);
+            moveY.Completed += (s, e) => finished.TrySetResult(true);
+            visual.BeginAnimation(Canvas.LeftProperty, moveX);
+            visual.BeginAnimation(Canvas.TopProperty, moveY);
+            return CompletedOrOverdue(finished.Task, milliseconds);
+        }
+
+        // An animation's Completed event is what moves the game on. If it should ever fail to
+        // arrive (the element was removed, rendering was suspended), carry on shortly after
+        // the animation was due to end rather than leave the turn waiting for ever.
+        private static async Task CompletedOrOverdue(Task completed, int milliseconds) =>
+            await Task.WhenAny(completed, Task.Delay(milliseconds + 400));
+
+        private void PlaceVisual(FrameworkElement visual, TilePosition tile)
+        {
+            visual.BeginAnimation(Canvas.LeftProperty, null);   // release any finished animation's hold
+            visual.BeginAnimation(Canvas.TopProperty, null);
+            Canvas.SetLeft(visual, tile.X * TILE_SIZE);
+            Canvas.SetTop(visual, tile.Y * TILE_SIZE);
+        }
+
+        private async Task ReplayAiMovesAsync(IReadOnlyList<(Unit Unit, TilePosition From, TilePosition To)> moves, string playerName)
+        {
+            // Each unit's steps, units in the order they first moved
+            var order = new List<Unit>();
+            var steps = new Dictionary<Unit, List<(TilePosition From, TilePosition To)>>();
+            foreach (var move in moves)
+            {
+                if (!steps.TryGetValue(move.Unit, out var list))
+                {
+                    steps[move.Unit] = list = new List<(TilePosition, TilePosition)>();
+                    order.Add(move.Unit);
+                }
+                list.Add((move.From, move.To));
+            }
+
+            // Only what the player could see: a step counts if either end is in view
+            bool Seen((TilePosition From, TilePosition To) step) => IsVisibleToHuman(step.From) || IsVisibleToHuman(step.To);
+            List<Unit> shown = order.Where(u => steps[u].Any(Seen)).ToList();
+            if (shown.Count == 0)
+                return;
+
+            // About 3.5 seconds for the whole replay, however many steps there are
+            int seenSteps = shown.Sum(u => steps[u].Count(Seen));
+            int perStep = Math.Clamp(3500 / seenSteps, 45, 120);
+
+            var visuals = new Dictionary<Unit, FrameworkElement>();
+            _aiReplayRunning = true;
+            _skipAiReplay = false;
+            AIStatusText.Text = $"{playerName} is moving...  (Space to skip)";
+            try
+            {
+                foreach (Unit unit in shown)
+                {
+                    TilePosition start = steps[unit][0].From;
+                    FrameworkElement visual = CreateUnitVisual(unit);
+                    PlaceVisual(visual, start);
+                    visual.Visibility = IsVisibleToHuman(start) ? Visibility.Visible : Visibility.Hidden;
+                    EffectsLayer.Children.Add(visual);
+                    visuals[unit] = visual;
+                    _hiddenUnits.Add(unit);
+                }
+                RenderMap();   // the map as the AI left it, minus the units about to be shown moving
+
+                foreach (Unit unit in shown)
+                {
+                    FrameworkElement visual = visuals[unit];
+                    foreach (var step in steps[unit])
+                    {
+                        if (_skipAiReplay) break;
+
+                        if (Seen(step))
+                        {
+                            visual.Visibility = Visibility.Visible;
+                            await AnimateTo(visual, step.From.X * TILE_SIZE, step.From.Y * TILE_SIZE,
+                                            step.To.X * TILE_SIZE, step.To.Y * TILE_SIZE, perStep);
+                        }
+                        else
+                        {
+                            PlaceVisual(visual, step.To);
+                        }
+                        visual.Visibility = IsVisibleToHuman(step.To) ? Visibility.Visible : Visibility.Hidden;
+                    }
+
+                    // This unit is done: hand it back to the map at wherever it ended up
+                    EffectsLayer.Children.Remove(visual);
+                    visuals.Remove(unit);
+                    _hiddenUnits.Remove(unit);
+                    if (_skipAiReplay) break;
+                    RenderMap();
+                }
+            }
+            finally
+            {
+                foreach (var pair in visuals)
+                {
+                    EffectsLayer.Children.Remove(pair.Value);
+                    _hiddenUnits.Remove(pair.Key);
+                }
+                _aiReplayRunning = false;
+                RenderMap();
+            }
         }
 
         // The unit as the map draws it: owner ring behind, sprite centred, one tile square.
@@ -4856,10 +4983,14 @@ namespace EmpireGame
                 await Task.Delay(300);
 
                 // Execute AI turn with message callback
+                string aiName = game.CurrentPlayer.Name;
                 aiController.ExecuteAITurn(game.CurrentPlayer, (message, type) =>
                 {
                     AddMessage(message, type);
                 });
+
+                // Show the player what they could see of it
+                await ReplayAiMovesAsync(aiController.MovesThisTurn.ToList(), aiName);
 
                 game.NextTurn();
 
@@ -5797,6 +5928,14 @@ namespace EmpireGame
 
         private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
         {
+            // Skip the rest of an AI movement replay
+            if (_aiReplayRunning && (e.Key == Key.Space || e.Key == Key.Escape))
+            {
+                _skipAiReplay = true;
+                e.Handled = true;
+                return;
+            }
+
 #if DEBUG
             if (e.Key == Key.D && e.KeyboardDevice.Modifiers == ModifierKeys.Control)
             {
