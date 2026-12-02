@@ -67,6 +67,7 @@ namespace EmpireGame
             // Section headers and buttons written with an emoji in the XAML get the
             // matching vector icon instead (see Glyphs).
             Glyphs.ApplyToTree(this);
+            ApplyShortcutTooltips();
 
             if (previewSettings != null)
             {
@@ -6257,6 +6258,17 @@ namespace EmpireGame
                 return;
             }
 
+            // Space is Next Unit wherever the focus is. Handled here, on the way down, because
+            // a focused button would otherwise take Space as a click on itself - which is why
+            // the "(Space)" on the Next Unit button only ever worked when that button had focus.
+            if (e.Key == Key.Space && !IsTypingTarget(Keyboard.FocusedElement) && game != null)
+            {
+                if (IsHumanInputAllowed() && !game.HasSurrendered)
+                    Press(NextUnitButton);
+                e.Handled = true;
+                return;
+            }
+
 #if DEBUG
             if (e.Key == Key.D && e.KeyboardDevice.Modifiers == ModifierKeys.Control)
             {
@@ -6279,6 +6291,7 @@ namespace EmpireGame
             {
                 ZoomOut();
             }
+            else if (HandleCommandKey(e.Key)) e.Handled = true;
             // Arrow keys scroll the map three tiles at a time
             else if (e.Key == Key.Left) { ScrollMapByTiles(-3, 0); e.Handled = true; }
             else if (e.Key == Key.Right) { ScrollMapByTiles(3, 0); e.Handled = true; }
@@ -6287,6 +6300,94 @@ namespace EmpireGame
         }
 
         private void ZoomIn() => SetZoom(TILE_SIZE + 8);
+
+        // ───────── keyboard shortcuts ─────────
+        // A shortcut presses the button it stands for, and only when that button is on
+        // screen and enabled. So a key can never do something the mouse could not do at that
+        // moment, and each command keeps its one implementation: the button's Click handler.
+
+        private (Key Key, Button Button, string What)[] UnitCommandKeys() => new[]
+        {
+            (Key.K, CircularSkipButton, "Skip this unit for the turn"),
+            (Key.Z, CircularSleepButton, "Sleep"),
+            (Key.W, CircularWakeUpButton, "Wake up"),
+            (Key.S, CircularSentryButton, "Sentry"),
+            (Key.P, CircularPatrolButton, "Patrol"),
+            (Key.L, CircularLandButton, "Land"),
+            (Key.R, CircularRTBButton, "Return to base"),
+            (Key.B, CircularBombButton, "Bombing run"),
+            (Key.U, CircularSubmergeButton, "Submerge or surface"),
+            (Key.V, CircularParkButton, "Park in the structure"),
+        };
+
+        private static bool IsTypingTarget(IInputElement focused) =>
+            focused is System.Windows.Controls.Primitives.TextBoxBase || focused is ComboBox || focused is ComboBoxItem;
+
+        private static bool Press(Button button)
+        {
+            if (button == null || !button.IsVisible || !button.IsEnabled)
+                return false;
+            button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            return true;
+        }
+
+        private bool HandleCommandKey(Key key)
+        {
+            if (game == null || IsTypingTarget(Keyboard.FocusedElement)) return false;
+            if ((Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt)) != 0) return false;
+
+            // Always available: looking around and help
+            switch (key)
+            {
+                case Key.F1: ShowShortcutHelp(); return true;
+                case Key.G: return Press(ToggleGridButton);
+                case Key.M: return Press(ToggleMinimapButton);
+                case Key.C:
+                    if (selectedUnit != null && selectedUnit.Position.X >= 0) { CenterOnPosition(selectedUnit.Position); return true; }
+                    if (selectedStructure != null) { CenterOnPosition(selectedStructure.Position); return true; }
+                    return false;
+            }
+
+            // Orders: only on the player's turn, and not while something is animating
+            if (!IsHumanInputAllowed() || game.HasSurrendered) return false;
+
+            if (key == Key.Enter) return Press(EndTurnButton);
+            foreach (var (shortcut, button, _) in UnitCommandKeys())
+                if (shortcut == key) return Press(button);
+            return false;
+        }
+
+        // Each command button says which key presses it
+        private void ApplyShortcutTooltips()
+        {
+            foreach (var (key, button, what) in UnitCommandKeys())
+                button.ToolTip = $"{(button.ToolTip as string ?? what)}  ({key})";
+
+            NextUnitButton.ToolTip = "Select the next unit that can still move  (Space)";
+            EndTurnButton.ToolTip = "End turn  (Enter)";
+            ToggleGridButton.ToolTip = "Show or hide the tile grid  (G)";
+            ToggleMinimapButton.ToolTip = "Show or hide the minimap  (M)";
+        }
+
+        private void ShowShortcutHelp()
+        {
+            var lines = new System.Text.StringBuilder();
+            lines.AppendLine("Space	Next unit");
+            lines.AppendLine("Enter	End turn");
+            foreach (var (key, _, what) in UnitCommandKeys())
+                lines.AppendLine($"{key}	{what}");
+            lines.AppendLine();
+            lines.AppendLine("C	Centre on the selection");
+            lines.AppendLine("G	Grid on or off");
+            lines.AppendLine("M	Minimap on or off");
+            lines.AppendLine("+  -	Zoom (or the mouse wheel)");
+            lines.AppendLine("Arrows	Scroll the map");
+            lines.AppendLine("Middle drag	Pan the map");
+            lines.AppendLine("F1	This list");
+            lines.AppendLine();
+            lines.Append("A key works only when its button is showing and enabled.");
+            MessageDialog.Show(this, lines.ToString(), "Keyboard shortcuts");
+        }
 
         private void DebugCommandInput_KeyDown(object sender, KeyEventArgs e)
         {
