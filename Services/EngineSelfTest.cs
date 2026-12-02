@@ -36,6 +36,7 @@ namespace EmpireGame
             Section("AI moves are recorded for replay", AiMoveRecording);
             Section("Attack odds match real fights", OddsEstimate);
             Section("Message log", MessageLogRules);
+            Section("Production carries its leftover forward", ProductionCarryOver);
 
             report.AppendLine();
             report.AppendLine(failures == 0 ? "ALL CHECKS PASSED" : $"{failures} CHECK(S) FAILED");
@@ -449,6 +450,51 @@ namespace EmpireGame
             log.AddMessage("Tank completed at Aldershot.", MessageType.Production, inferType: true);
             Check(log.Items[4].Type == MessageType.Error && log.Items[5].Type == MessageType.Warning && log.Items[6].Type == MessageType.Production,
                 "engine messages take their kind from their emoji: a loss, a warning, and plain production");
+        }
+
+        // A city makes 8 points a turn and an Army costs 20: three turns make 24, so 4 are
+        // left over. Two Armies in a row should take 3 + 2 turns, not 3 + 3.
+        private static void ProductionCarryOver()
+        {
+            int RoundsToBuild(int armies, out double progressAfter, out City builtBy)
+            {
+                Game game = TwoIslands();
+                var city = (City)AddCity(game, 0, 1, 2);
+                AddCity(game, 1, 10, 2);
+                for (int i = 0; i < armies; i++)
+                    city.ProductionQueue.Enqueue(new UnitProductionOrder(typeof(Army), "Army"));
+
+                int rounds = 0;
+                while (city.Barracks.Count < armies && rounds < 20)
+                {
+                    game.NextTurn();   // to player 1
+                    game.NextTurn();   // back to player 0: the round's production runs
+                    rounds++;
+                }
+                progressAfter = city.CurrentProductionProgress;
+                builtBy = city;
+                return rounds;
+            }
+
+            int one = RoundsToBuild(1, out double afterOne, out City cityOne);
+            Check(cityOne.ProductionPointsPerTurn == 8 && new UnitProductionOrder(typeof(Army), "Army").TotalCost == 20,
+                "the figures this check assumes still hold (city 8 a turn, Army 20)");
+            Check(one == 3, $"one Army takes 3 rounds (took {one})");
+            Check(afterOne == 0, "with nothing else queued the leftover is dropped, not banked");
+
+            int two = RoundsToBuild(2, out _, out _);
+            Check(two == 5, $"two Armies take 5 rounds, the second starting 4 points ahead (took {two}; 6 means the leftover was lost)");
+
+            int five = RoundsToBuild(5, out _, out _);
+            Check(five == 13, $"five Armies take 13 rounds: 100 points at 8 a turn (took {five}; 15 without carry-over)");
+
+            // Capture wipes the half-built unit
+            Game captured = TwoIslands();
+            var taken = (City)AddCity(captured, 1, 3, 2);
+            taken.ProductionQueue.Enqueue(new UnitProductionOrder(typeof(Tank), "Tank"));
+            taken.CurrentProductionProgress = 17;
+            captured.ClearGarrisonOnCapture(taken, captured.Players[1]);
+            Check(taken.CurrentProductionProgress == 0 && taken.ProductionQueue.Count == 0, "a captured city keeps none of the old owner's production");
         }
 
         private static bool IsStored(Player player, Unit unit) =>

@@ -294,12 +294,14 @@ public class Game
         {
             cb.Airport.Clear(); cb.Barracks.Clear(); cb.MotorPool.Clear(); cb.Shipyard.Clear();
             cb.ProductionQueue.Clear();
+            cb.CurrentProductionProgress = 0;   // the old owner's half-built unit does not pass to the captor
             cb.UnitsBeingRepaired.Clear();
         }
         else if (captured is City cc)
         {
             cc.Airport.Clear(); cc.Barracks.Clear(); cc.MotorPool.Clear();
             cc.ProductionQueue.Clear();
+            cc.CurrentProductionProgress = 0;
             cc.UnitsBeingRepaired.Clear();
         }
     }
@@ -735,9 +737,10 @@ public class Game
                 }
             }
 
-            // Remove from queue and reset progress
+            // Remove from queue; what was produced beyond the cost goes to the next item
             baseStructure.ProductionQueue.Dequeue();
-            baseStructure.CurrentProductionProgress = 0;
+            baseStructure.CurrentProductionProgress =
+                LeftoverProduction(baseStructure.CurrentProductionProgress, currentOrder, baseStructure.ProductionQueue.Count);
         }
     }
 
@@ -863,11 +866,21 @@ public class Game
                 }
             }
 
-            // Remove from queue and reset progress
+            // Remove from queue; what was produced beyond the cost goes to the next item
             city.ProductionQueue.Dequeue();
-            city.CurrentProductionProgress = 0;
+            city.CurrentProductionProgress =
+                LeftoverProduction(city.CurrentProductionProgress, currentOrder, city.ProductionQueue.Count);
         }
     }
+
+    /// <summary>
+    /// The production points left over when an item completes. They used to be thrown
+    /// away: a city making 8 a turn spends 24 on a 20-point Army, and the extra 4 was lost
+    /// every time. They now count toward the next item in the queue. With nothing queued
+    /// there is nothing to put them toward, so they are dropped rather than banked.
+    /// </summary>
+    private static double LeftoverProduction(double progress, UnitProductionOrder completed, int stillQueued) =>
+        stillQueued > 0 ? Math.Max(0, progress - completed.TotalCost) : 0;
 
     private void ProcessRepairs(Base baseStructure)
     {

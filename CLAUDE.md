@@ -90,6 +90,8 @@ The AI ferries through `AIController.HandleFerrying`: it numbers the land masses
 
 **AI**: Personalities (Balanced, Aggressive, Defensive, Buildup, Naval, Aerial) are loaded from `AIPersonalities.txt` in the app directory — the file is auto-created with defaults at first run (`AIPersonality.LoadPersonalities`). `Services/AIController.cs` drives AI turns; aggression scales with losses tracked in `GameStatistics`. Prefer editing the data file over hardcoding personality values.
 
+**Production**: a structure adds its points each round (Base 10, City 8, more with Industry); when the total reaches the item's `TotalCost` the unit is created and what is left over carries to the next queued item (`Game.LeftoverProduction`). With nothing queued the leftover is dropped, and capture resets a structure's progress to zero.
+
 **Sapper building**: Sappers construct Bases and Bridges over multiple turns via `Game.ProcessSapperBuilding()` — check here when changing construction rules.
 
 **Movement orders**: Right-click sets a multi-turn waypoint; `Orders` (waypoints, targets) attach to `Unit`, while `AutomaticOrder` (in `Services/`) represents queued background movement (Patrol, Return-to-Base) dispatched by the engine each turn.
