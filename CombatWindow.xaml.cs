@@ -458,9 +458,13 @@ namespace EmpireGame
                 // volley ended with the target still standing. This used to fall into
                 // the branch below and announce the defender as the winner.
                 bool bothDestroyed = combatResult.Attacker.Life <= 0 && combatResult.Defender.Life <= 0;
-                RoundResult.Text = bothDestroyed
-                    ? "Both units destroyed!"
-                    : $"{GetPlayerName(combatResult.Defender.OwnerId)} {combatResult.Defender.GetName()} survives the attack";
+                // A ranged volley is one round the defender does not answer; anything
+                // else that ends with both alive is a fight that reached the round limit.
+                bool volley = combatResult.Rounds.Count == 1
+                              && combatResult.Rounds[0].DefenderRoll == 0 && combatResult.Rounds[0].DefenderScore == 0;
+                RoundResult.Text = bothDestroyed ? "Both units destroyed!"
+                    : volley ? $"{GetPlayerName(combatResult.Defender.OwnerId)} {combatResult.Defender.GetName()} survives the attack"
+                    : "The fight breaks off — both units hold";
                 RoundResult.Foreground = Brushes.Yellow;
             }
             else

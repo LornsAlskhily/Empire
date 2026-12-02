@@ -1534,6 +1534,13 @@ namespace EmpireGame
                 messageCallback?.Invoke($"⚔️ {attackerOwnerName}'s {attackerUnitName} and {defenderOwnerName}'s {defenderUnitName} destroyed each other!", MessageType.Combat);
             }
 
+            else if (defenderOwner != null && !defenderOwner.IsAI)
+            {
+                // Both still standing (round limit, or an artillery volley). The player
+                // sees the replay; the log should not be silent about it.
+                messageCallback?.Invoke($"⚔️ {attackerOwnerName}'s {attackerUnitName} attacked your {defenderUnitName}: {defender.Life}/{defender.MaxLife} life left.", MessageType.Combat);
+            }
+
             if (attacker.Life > 0) attacker.MovementPoints = 0;
 
             // A ship sunk here takes whatever it was carrying with it

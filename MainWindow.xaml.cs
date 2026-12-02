@@ -3835,12 +3835,18 @@ namespace EmpireGame
                 }
                 else if (unit.Life > 0 && enemyUnit.Life > 0)
                 {
-                    // Neither side destroyed — a ranged artillery volley the defender survived
+                    // Neither side destroyed: a ranged artillery volley the defender survived,
+                    // or a fight that reached the round limit. Either way the attack is
+                    // spent - without this the unit could attack again and again in a turn.
+                    unit.MovementPoints = 0;
                     SelectUnit(unit);
                     string survivorName = enemyUnit.GetName().ToLower();
                     if (enemyUnit.IsVeteran)
                         survivorName = "veteran " + survivorName;
-                    AddMessage($"💥 Barrage hit {survivorName} — {enemyUnit.Life}/{enemyUnit.MaxLife} HP remaining.", MessageType.Combat);
+                    if (unit is Artillery && attackDistance > 1)
+                        AddMessage($"💥 Barrage hit {survivorName} — {enemyUnit.Life}/{enemyUnit.MaxLife} HP remaining.", MessageType.Combat);
+                    else
+                        AddMessage($"⚔️ The fight broke off after {combatResult.Rounds.Count} rounds. Your {unit.GetName().ToLower()}: {unit.Life}/{unit.MaxLife}. Enemy {survivorName}: {enemyUnit.Life}/{enemyUnit.MaxLife}.", MessageType.Combat);
                 }
                 else
                 {

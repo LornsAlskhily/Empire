@@ -32,6 +32,7 @@ namespace EmpireGame
             Section("Launching from a carrier", CarrierLaunch);
             Section("Land masses", Landmasses);
             Section("AI carries troops across water", AiCrossing);
+            Section("Combat odds and fight length", CombatOdds);
 
             report.AppendLine();
             report.AppendLine(failures == 0 ? "ALL CHECKS PASSED" : $"{failures} CHECK(S) FAILED");
@@ -244,6 +245,55 @@ namespace EmpireGame
             Check(landedOnTurn > 0, landedOnTurn > 0 ? $"and were put ashore on the enemy island (turn {landedOnTurn})" : "and were put ashore on the enemy island within 14 turns");
             Check(game.Players[1].Units.All(u => u.Position.X >= 0 || u.CarriedBy != null || IsStored(game.Players[1], u)),
                 "no AI unit is left off the map without being aboard or in storage");
+        }
+
+        // Fights are random, so these are measured over many fights and checked against a
+        // band around the expected value. Bands are wide enough that a correct build does
+        // not fail by chance, and narrow enough that the old odds (about 60% and 64% for
+        // the first and last below) fall outside them.
+        private static void CombatOdds()
+        {
+            const int fights = 4000;
+
+            (double firstRound, int longest, int unresolved, int flaggedWhileAlive, int promotedWithoutKill) Measure(
+                Func<Unit> attackerOf, Func<Unit> defenderOf, bool atSea)
+            {
+                int won = 0, longest = 0, unresolved = 0, flagged = 0, promoted = 0;
+                for (int i = 0; i < fights; i++)
+                {
+                    Game game = TwoIslands();
+                    Unit attacker = Place(game, attackerOf(), 0, atSea ? 5 : 2, 2);
+                    Unit defender = Place(game, defenderOf(), 1, atSea ? 6 : 3, 2);
+                    CombatResult result = game.CalculateCombat(attacker, defender, attacker.Position);
+
+                    if (result.Rounds[0].AttackerWon && !result.Rounds[0].Tie) won++;
+                    longest = Math.Max(longest, result.Rounds.Count);
+                    if (attacker.Life > 0 && defender.Life > 0)
+                    {
+                        unresolved++;
+                        if (result.AttackerWon || result.DefenderWon) flagged++;
+                        if (attacker.IsVeteran || defender.IsVeteran) promoted++;
+                    }
+                }
+                return (won / (double)fights, longest, unresolved, flagged, promoted);
+            }
+
+            void Band(string what, double value, double low, double high) =>
+                Check(value >= low && value <= high, $"{what}: {value:P0} of first rounds (expected {low:P0} to {high:P0})");
+
+            var tankArmy = Measure(() => new Tank(), () => new Army(), false);
+            Band("Tank attacking Army", tankArmy.firstRound, 0.74, 0.83);
+            // Expected about 21%: the Tank also gets its +5 matchup bonus when it strikes back
+            Band("Army attacking Tank", Measure(() => new Army(), () => new Tank(), false).firstRound, 0.16, 0.26);
+            Band("Army attacking Army", Measure(() => new Army(), () => new Army(), false).firstRound, 0.44, 0.55);
+            Band("Battleship attacking Patrol Boat", Measure(() => new Battleship(), () => new PatrolBoat(), true).firstRound, 0.86, 0.93);
+
+            var slog = Measure(() => new Battleship(), () => new Battleship(), true);
+            Check(slog.longest <= Game.MaxRoundsPerAttack && tankArmy.longest <= Game.MaxRoundsPerAttack,
+                $"no fight runs past {Game.MaxRoundsPerAttack} rounds");
+            Check(slog.unresolved > 0, $"evenly matched 3-life ships often break off with both afloat ({slog.unresolved} of {fights})");
+            Check(slog.flaggedWhileAlive == 0, "a fight that breaks off names no winner");
+            Check(slog.promotedWithoutKill == 0, "and promotes nobody to veteran");
         }
 
         private static bool IsStored(Player player, Unit unit) =>

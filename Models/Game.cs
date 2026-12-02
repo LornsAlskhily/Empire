@@ -1689,7 +1689,27 @@ public class Game
         AutomaticOrdersQueue = newQueue;
         AutomaticOrdersQueue.Enqueue(order);
     }
-    //Combat
+    // ===================== Combat =====================
+
+    /// <summary>
+    /// How much one point of Attack or Defense is worth against the 1-100 roll. At 1, a
+    /// Tank attacking an Army won a round about 60% of the time and a Battleship against a
+    /// Patrol Boat about 64%: the stats printed on the units barely mattered and life
+    /// decided everything. At 5 those are about 79% and 90%, an Army attacking a Tank wins
+    /// about a quarter of its rounds, and equal units are still even. The situational
+    /// bonuses (veteran, matchup, terrain, structure) are NOT multiplied; they were sized
+    /// for a 100-point roll and stay worth roughly one to two stat points.
+    /// </summary>
+    public const int StatWeight = 5;
+
+    /// <summary>
+    /// The most rounds one attack runs. A fight used to continue until a unit was destroyed
+    /// unless the player retreated by hand; now it breaks off, both sides keeping their
+    /// damage and the attacker staying where it is. A result can therefore have both units
+    /// alive and neither AttackerWon nor DefenderWon set - callers must allow for that.
+    /// </summary>
+    public const int MaxRoundsPerAttack = 3;
+
     public CombatResult CalculateCombat(Unit attacker, Unit defender, TilePosition attackerOriginalPosition)
     {
         var result = new CombatResult
@@ -1725,13 +1745,13 @@ public class Game
         // Ranged artillery always hits for this much damage, reduced by defensive terrain/structures.
         const int artilleryBaseDamage = 2;
 
-        while (attacker.Life > 0 && defender.Life > 0)
+        while (attacker.Life > 0 && defender.Life > 0 && result.Rounds.Count < MaxRoundsPerAttack)
         {
             var round = new CombatRound();
 
             // Calculate attacker's score
             int attackerRoll = random.Next(1, 101);
-            int attackerBonus = attacker.Attack;
+            int attackerBonus = attacker.Attack * StatWeight;
 
             // Veteran bonus
             if (attacker.IsVeteran)
@@ -1741,7 +1761,7 @@ public class Game
             attackerBonus += GetAttackBonus(attacker, defender);
 
             round.AttackerRoll = attackerRoll;
-            round.AttackerScore = attackerRoll + attackerBonus - defender.Defense;
+            round.AttackerScore = attackerRoll + attackerBonus - defender.Defense * StatWeight;
 
             // Calculate defender's score
             int defenderRoll = 0;
@@ -1750,7 +1770,7 @@ public class Game
             if (!isArtilleryRangedAttack && !defender.IsDisruptingSupply)
             {
                 defenderRoll = random.Next(1, 101);
-                defenderBonus = defender.Attack;
+                defenderBonus = defender.Attack * StatWeight;
 
                 // Veteran bonus
                 if (defender.IsVeteran)
@@ -1767,7 +1787,7 @@ public class Game
                 defenderBonus += GetAttackBonus(defender, attacker);
 
                 round.DefenderRoll = defenderRoll;
-                round.DefenderScore = defenderRoll + defenderBonus - attacker.Defense;
+                round.DefenderScore = defenderRoll + defenderBonus - attacker.Defense * StatWeight;
             }
             else
             {
@@ -1833,8 +1853,8 @@ public class Game
         }
 
         // Determine overall winner. A win requires the opponent to actually be
-        // destroyed — a ranged artillery volley can end with both sides alive,
-        // in which case neither flag is set.
+        // destroyed — a ranged artillery volley, or a fight that reached the round
+        // limit, can end with both sides alive, in which case neither flag is set.
         if (defender.Life <= 0 && attacker.Life > 0)
         {
             result.AttackerWon = true;
