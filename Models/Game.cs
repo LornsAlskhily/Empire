@@ -265,6 +265,10 @@ public class Game
                 sunk.DockedAircraft.Clear();
             }
         }
+
+        // Passengers of anything that just sank (transports, and carriers whose aircraft
+        // were docked through CarriedBy)
+        PurgeLostCargo();
     }
 
     // When a base/city changes hands its garrison does not come along: the stored
@@ -1847,6 +1851,167 @@ public class Game
         }
 
         return result;
+    }
+
+    // ===================== Cargo: transports and carriers =====================
+
+    private static readonly TilePosition Aboard = new TilePosition(-1, -1);
+
+    private static bool AreAdjacent(TilePosition a, TilePosition b) =>
+        Math.Max(Math.Abs(a.X - b.X), Math.Abs(a.Y - b.Y)) <= 1;
+
+    /// <summary>Whether a land unit can board a transport right now, and if not, why.</summary>
+    public bool CanBoard(Unit unit, Transport transport, out string reason)
+    {
+        reason = null;
+        if (!(unit is LandUnit)) reason = "Only land units can board a transport.";
+        else if (unit.OwnerId != transport.OwnerId) reason = "That transport is not yours.";
+        else if (unit.Position.X < 0 || transport.Position.X < 0) reason = "Both the unit and the transport must be on the map.";
+        else if (!AreAdjacent(unit.Position, transport.Position)) reason = "Move next to the transport to board it.";
+        else if (!transport.CanLoad()) reason = $"The transport is full ({transport.LoadedUnits.Count}/{Transport.MAX_CAPACITY}).";
+        else if (unit.MovementPoints <= 0) reason = "No movement points left to board this turn.";
+        else if (unit.IsDisruptingSupply) reason = "A sapper disrupting a supply line cannot move.";
+        else if (unit is Sapper sapper && (sapper.IsBuildingBase || sapper.IsBuildingBridge)) reason = "This sapper is building; cancel the build first.";
+        return reason == null;
+    }
+
+    /// <summary>Puts a land unit aboard. Boarding ends the unit's move for the turn.</summary>
+    public bool BoardTransport(Unit unit, Transport transport)
+    {
+        if (!CanBoard(unit, transport, out _))
+            return false;
+
+        Map.GetTile(unit.Position).Units.Remove(unit);
+        CancelAutomaticOrders(unit);
+        unit.Position = Aboard;
+        unit.MovementPoints = 0;
+        unit.CarriedBy = transport;
+        transport.LoadedUnits.Add((LandUnit)unit);
+        return true;
+    }
+
+    /// <summary>
+    /// The tiles next to a transport where one of its passengers may land: ground the unit
+    /// can stand on, with no enemy unit and no structure that is not its owner's. Tiles
+    /// with no unit on them come first.
+    /// </summary>
+    public List<TilePosition> GetUnloadTiles(Transport transport, Unit unit)
+    {
+        var tiles = new List<TilePosition>();
+        if (transport.Position.X < 0)
+            return tiles;
+
+        foreach (var (dx, dy) in EightDirections)
+        {
+            var position = new TilePosition(transport.Position.X + dx, transport.Position.Y + dy);
+            Tile tile = Map.GetTile(position);
+            if (tile == null || !tile.CanUnitEnter(unit)) continue;
+            if (tile.Units.Any(u => u.OwnerId != unit.OwnerId && !(u is Satellite))) continue;
+            if (tile.Structure != null && tile.Structure.OwnerId != unit.OwnerId) continue;
+            tiles.Add(position);
+        }
+        return tiles.OrderBy(p => Map.GetTile(p).Units.Count(u => !(u is Satellite))).ToList();
+    }
+
+    /// <summary>Lands a passenger on a tile next to the transport. It cannot move again this turn.</summary>
+    public bool UnloadFromTransport(Transport transport, LandUnit unit, TilePosition target)
+    {
+        if (!transport.LoadedUnits.Contains(unit) || !GetUnloadTiles(transport, unit).Contains(target))
+            return false;
+
+        transport.LoadedUnits.Remove(unit);
+        unit.CarriedBy = null;
+        unit.Position = target;
+        unit.MovementPoints = 0;
+
+        Tile tile = Map.GetTile(target);
+        tile.Units.Add(unit);
+        tile.OwnerId = unit.OwnerId;
+        return true;
+    }
+
+    /// <summary>
+    /// Sends a docked aircraft up from its carrier onto a free neighbouring tile, refuelled.
+    /// False if every neighbouring tile is taken.
+    /// </summary>
+    public bool LaunchFromCarrier(Carrier carrier, AirUnit aircraft)
+    {
+        if (!carrier.DockedAircraft.Contains(aircraft) || carrier.Position.X < 0)
+            return false;
+
+        TilePosition position = FindAdjacentEmptyTile(carrier.Position, aircraft);
+        if (position.X == -1)
+            return false;
+
+        carrier.DockedAircraft.Remove(aircraft);
+        aircraft.CarriedBy = null;
+        aircraft.HomeBaseId = -1;      // airborne
+        aircraft.Fuel = aircraft.MaxFuel;
+        aircraft.Position = position;
+        Map.GetTile(position).Units.Add(aircraft);
+        return true;
+    }
+
+    /// <summary>
+    /// Removes every unit whose transport or carrier has been destroyed. Combat removes a
+    /// sunk ship from the map in several places (the player's attack, the AI's, turn
+    /// processing); calling this afterwards is what keeps its passengers from living on as
+    /// units that are on no tile, can never be reached, and block their owner's elimination.
+    /// </summary>
+    public void PurgeLostCargo()
+    {
+        foreach (Player player in Players)
+        {
+            foreach (Unit unit in player.Units.ToList())
+            {
+                Unit vessel = unit.CarriedBy;
+                if (vessel == null) continue;
+                if (vessel.Life > 0 && player.Units.Contains(vessel)) continue;
+
+                unit.Life = 0;
+                unit.CarriedBy = null;
+                player.Units.Remove(unit);
+                if (vessel is Transport transport && unit is LandUnit passenger) transport.LoadedUnits.Remove(passenger);
+                if (vessel is Carrier carrier && unit is AirUnit plane) carrier.DockedAircraft.Remove(plane);
+                ProductionMessages.Enqueue($"💀 {unit.GetName()} lost with the {vessel.GetName()}.");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Numbers the land masses: tiles a land unit can walk between share a number, water
+    /// is 0. Bridges count as land. Used to tell whether somewhere can be reached on foot.
+    /// </summary>
+    public int[,] ComputeLandmasses()
+    {
+        var ids = new int[Map.Width, Map.Height];
+        int next = 0;
+        var queue = new Queue<TilePosition>();
+
+        bool Walkable(Tile tile) =>
+            tile.HasBridge || (tile.Terrain != TerrainType.Ocean && tile.Terrain != TerrainType.CoastalWater);
+
+        for (int x = 0; x < Map.Width; x++)
+            for (int y = 0; y < Map.Height; y++)
+            {
+                if (ids[x, y] != 0 || !Walkable(Map.GetTile(new TilePosition(x, y)))) continue;
+
+                ids[x, y] = ++next;
+                queue.Enqueue(new TilePosition(x, y));
+                while (queue.Count > 0)
+                {
+                    TilePosition current = queue.Dequeue();
+                    foreach (var (dx, dy) in EightDirections)
+                    {
+                        var neighbour = new TilePosition(current.X + dx, current.Y + dy);
+                        Tile tile = Map.GetTile(neighbour);
+                        if (tile == null || ids[neighbour.X, neighbour.Y] != 0 || !Walkable(tile)) continue;
+                        ids[neighbour.X, neighbour.Y] = next;
+                        queue.Enqueue(neighbour);
+                    }
+                }
+            }
+        return ids;
     }
 
     // ===================== Mining & supply lines =====================

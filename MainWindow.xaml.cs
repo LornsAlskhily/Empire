@@ -3452,6 +3452,46 @@ namespace EmpireGame
 
             Tile destinationTile = game.Map.GetTile(destination);
 
+            // A land unit sent onto its own transport boards it.
+            if (unit is LandUnit && destinationTile.Units.OfType<Transport>().FirstOrDefault(t => t.OwnerId == unit.OwnerId) is Transport ship)
+            {
+                if (game.CanBoard(unit, ship, out string whyNot))
+                {
+                    string name = unit.GetName();
+                    game.BoardTransport(unit, ship);
+                    AddMessage($"{name} boarded the Transport ({ship.LoadedUnits.Count}/{Transport.MAX_CAPACITY}).", MessageType.Movement);
+                    SelectUnit(ship);
+                    game.CurrentPlayer.UpdateVision(game.Map);
+                    UpdateNextButton();
+                    RenderMap();
+                }
+                else
+                {
+                    AddMessage(whyNot, MessageType.Warning);
+                }
+                return;
+            }
+
+            // A transport sent at a neighbouring land tile puts a passenger ashore there:
+            // the one picked in the cargo list, or the first aboard.
+            if (unit is Transport carrying && carrying.LoadedUnits.Count > 0
+                && Math.Max(Math.Abs(destination.X - unit.Position.X), Math.Abs(destination.Y - unit.Position.Y)) == 1
+                && !destinationTile.CanUnitEnter(unit))
+            {
+                LandUnit passenger = SelectedPassenger(carrying);
+                if (game.UnloadFromTransport(carrying, passenger, destination))
+                {
+                    AddMessage($"{passenger.GetName()} landed at ({destination.X},{destination.Y}).", MessageType.Movement);
+                    Effects.CapturePulse(destination, MapRenderer.PlayerColor(unit.OwnerId));
+                    AfterCargoChange(carrying);
+                }
+                else
+                {
+                    AddMessage($"{passenger.GetName()} cannot land there.", MessageType.Warning);
+                }
+                return;
+            }
+
             // Military units destroy an enemy mine by attacking it (Miners capture it instead,
             // handled by the normal-move/capture path below).
             if (destinationTile.Structure is Mine enemyMine &&
@@ -3679,6 +3719,7 @@ namespace EmpireGame
                     Tile startTile = game.Map.GetTile(unit.Position);
                     startTile.Units.Remove(unit);
                     game.CurrentPlayer.Units.Remove(unit);
+                    game.PurgeLostCargo();
                     game.CurrentPlayer.Statistics.UnitsLost++;
 
                     ClearSelection();
@@ -3708,6 +3749,7 @@ namespace EmpireGame
                     if (defender != null)
                     {
                         defender.Units.Remove(enemyUnit);
+                        game.PurgeLostCargo();
                         defender.RecordUnitLoss(unit.OwnerId);
                     }
 
@@ -3806,6 +3848,7 @@ namespace EmpireGame
                     // rather than leaving two 0-HP units selectable on the map.
                     game.Map.GetTile(unit.Position)?.Units.Remove(unit);
                     game.CurrentPlayer.Units.Remove(unit);
+                    game.PurgeLostCargo();
                     game.CurrentPlayer.Statistics.UnitsLost++;
 
                     destinationTile.Units.Remove(enemyUnit);
@@ -3813,6 +3856,7 @@ namespace EmpireGame
                     if (mutualDefender != null)
                     {
                         mutualDefender.Units.Remove(enemyUnit);
+                        game.PurgeLostCargo();
                         mutualDefender.RecordUnitLoss(unit.OwnerId);
                     }
                     game.CurrentPlayer.RecordEnemyKill();
@@ -4950,6 +4994,13 @@ namespace EmpireGame
             {
                 CarrierContentsList.Items.Add(MakeUnitRow(aircraft, null));
             }
+
+            UnloadCargoButton.Content = "Launch";
+            UnloadAllCargoButton.Visibility = Visibility.Collapsed;
+            CargoHintText.Text = carrier.DockedAircraft.Count > 0
+                ? "Pick an aircraft and press Launch. It takes off refuelled onto a free tile beside the carrier."
+                : "Aircraft land here with the Land command when they are next to the carrier.";
+            RefreshCargoButtons();
         }
 
         private void UpdateTransportDisplay(Transport transport)
@@ -4973,6 +5024,93 @@ namespace EmpireGame
             {
                 CarrierContentsList.Items.Add(MakeUnitRow(embarkedUnit, null));
             }
+
+            UnloadCargoButton.Content = "Unload";
+            UnloadAllCargoButton.Visibility = Visibility.Visible;
+            CargoHintText.Text = transport.EmbarkedUnits.Count > 0
+                ? "Right-click a land tile beside the transport to put a unit ashore there, or use the buttons. A landed unit cannot move until next turn."
+                : "To board: select a land unit next to the transport and right-click the transport.";
+            RefreshCargoButtons();
+        }
+
+        // ───────── cargo: transports and carriers ─────────
+
+        private void CarrierContentsList_SelectionChanged(object sender, SelectionChangedEventArgs e) => RefreshCargoButtons();
+
+        private void RefreshCargoButtons()
+        {
+            bool mine = selectedUnit != null && selectedUnit.OwnerId == game.CurrentPlayer.PlayerId && !game.CurrentPlayer.IsAI;
+            bool hasCargo = CarrierContentsList.Items.Count > 0;
+            UnloadCargoButton.IsEnabled = mine && hasCargo;
+            UnloadAllCargoButton.IsEnabled = mine && hasCargo;
+        }
+
+        // The passenger picked in the cargo list, or the first aboard when none is picked.
+        private LandUnit SelectedPassenger(Transport transport)
+        {
+            int index = CarrierContentsList.SelectedIndex;
+            return index >= 0 && index < transport.LoadedUnits.Count ? transport.LoadedUnits[index] : transport.LoadedUnits[0];
+        }
+
+        private void AfterCargoChange(Unit vessel)
+        {
+            SelectUnit(vessel);
+            game.CurrentPlayer.UpdateVision(game.Map);
+            game.UpdateSupplyLines();
+            UpdateNextButton();
+            UpdateResourceDisplay();
+            RenderMap();
+        }
+
+        private void UnloadCargoButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (selectedUnit is Transport transport && transport.LoadedUnits.Count > 0)
+            {
+                LandUnit passenger = SelectedPassenger(transport);
+                List<TilePosition> tiles = game.GetUnloadTiles(transport, passenger);
+                if (tiles.Count == 0)
+                {
+                    AddMessage($"No land beside the transport where {passenger.GetName()} can go ashore.", MessageType.Warning);
+                    return;
+                }
+                game.UnloadFromTransport(transport, passenger, tiles[0]);
+                AddMessage($"{passenger.GetName()} landed at ({tiles[0].X},{tiles[0].Y}).", MessageType.Movement);
+                AfterCargoChange(transport);
+            }
+            else if (selectedUnit is Carrier carrier && carrier.DockedAircraft.Count > 0)
+            {
+                int index = CarrierContentsList.SelectedIndex;
+                AirUnit aircraft = carrier.DockedAircraft[index >= 0 && index < carrier.DockedAircraft.Count ? index : 0];
+                if (!game.LaunchFromCarrier(carrier, aircraft))
+                {
+                    AddMessage("No free tile beside the carrier to launch onto.", MessageType.Warning);
+                    return;
+                }
+                AddMessage($"{aircraft.GetName()} launched from the Carrier.", MessageType.Movement);
+                AfterCargoChange(carrier);
+            }
+        }
+
+        private void UnloadAllCargoButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (!(selectedUnit is Transport transport))
+                return;
+
+            int landed = 0;
+            foreach (LandUnit passenger in transport.LoadedUnits.ToList())
+            {
+                List<TilePosition> tiles = game.GetUnloadTiles(transport, passenger);
+                if (tiles.Count > 0 && game.UnloadFromTransport(transport, passenger, tiles[0]))
+                    landed++;
+            }
+
+            int left = transport.LoadedUnits.Count;
+            AddMessage(landed == 0
+                    ? "No land beside the transport to put units ashore."
+                    : $"{landed} unit(s) went ashore" + (left > 0 ? $"; {left} still aboard (no room for them)." : "."),
+                landed == 0 ? MessageType.Warning : MessageType.Movement);
+            if (landed > 0)
+                AfterCargoChange(transport);
         }
 
         private void UpdatePatrolBoatDisplay(PatrolBoat patrolBoat)
@@ -5240,6 +5378,7 @@ namespace EmpireGame
                             srcTile.Units.Remove(airUnit);
                             carrier.DockedAircraft.Add(airUnit);
                             airUnit.HomeBaseId = -2; // -2 = on carrier
+                            airUnit.CarriedBy = carrier;
                             airUnit.Fuel = airUnit.MaxFuel;
                             airUnit.MovementPoints = 0;
                             airUnit.Position = new TilePosition(-1, -1);

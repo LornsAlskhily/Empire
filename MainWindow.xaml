@@ -762,7 +762,13 @@
                                 <ProgressBar x:Name="CarrierCapacityBar" Height="20" Minimum="0" Maximum="100"/>
                                 <TextBlock x:Name="CarrierCapacityText" Text="0/0" Style="{StaticResource BarLabel}"/>
                             </Grid>
-                            <ListBox x:Name="CarrierContentsList" Height="80"/>
+                            <ListBox x:Name="CarrierContentsList" Height="96" SelectionChanged="CarrierContentsList_SelectionChanged"/>
+                            <WrapPanel Margin="0,5,0,0">
+                                <Button x:Name="UnloadCargoButton" Content="Unload" Width="88" Margin="2" Click="UnloadCargoButton_Click"/>
+                                <Button x:Name="UnloadAllCargoButton" Content="Unload All" Width="96" Margin="2" Click="UnloadAllCargoButton_Click"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="CargoHintText" FontSize="11" TextWrapping="Wrap" Margin="2,4,0,0"
+                                       Foreground="{StaticResource TextMutedBrush}"/>
                         </StackPanel>
 
                         <!-- Special Unit Warnings/Info -->

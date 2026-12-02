@@ -1,0 +1,253 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+
+namespace EmpireGame
+{
+    /// <summary>
+    /// Developer aid behind <c>Empire.exe --self-test &lt;folder&gt;</c>: checks engine rules on
+    /// small hand-built maps, with no window, and writes the results to selftest.txt. The
+    /// process exit code is 0 only if every check passed.
+    /// </summary>
+    /// <remarks>
+    /// The project has no test framework; this is the place for a rule that can be checked
+    /// without playing. Each check builds its own tiny game, so checks do not affect each other.
+    /// </remarks>
+    public static class EngineSelfTest
+    {
+        private static readonly StringBuilder report = new StringBuilder();
+        private static int failures;
+
+        public static bool Run(string folder)
+        {
+            Directory.CreateDirectory(folder);
+            report.Clear();
+            failures = 0;
+
+            Section("Boarding a transport", Boarding);
+            Section("Putting passengers ashore", Unloading);
+            Section("Cargo is lost with the ship", Sinking);
+            Section("Launching from a carrier", CarrierLaunch);
+            Section("Land masses", Landmasses);
+            Section("AI carries troops across water", AiCrossing);
+
+            report.AppendLine();
+            report.AppendLine(failures == 0 ? "ALL CHECKS PASSED" : $"{failures} CHECK(S) FAILED");
+            File.WriteAllText(Path.Combine(folder, "selftest.txt"), report.ToString());
+            return failures == 0;
+        }
+
+        // ───────────────────────── plumbing ─────────────────────────
+
+        private static void Section(string title, Action body)
+        {
+            report.AppendLine(title);
+            try { body(); }
+            catch (Exception ex) { failures++; report.AppendLine($"  FAIL  threw {ex.GetType().Name}: {ex.Message}"); }
+        }
+
+        private static void Check(bool condition, string what)
+        {
+            if (!condition) failures++;
+            report.AppendLine($"  {(condition ? "ok  " : "FAIL")}  {what}");
+        }
+
+        // Two islands, three tiles of water between them:  LLLL~~~~LLLL  (x 0-3 land, 4-7 water, 8-11 land)
+        private static Game TwoIslands(int height = 6)
+        {
+            var game = new Game(12, height, 2, 0, 0, 0);
+            for (int x = 0; x < 12; x++)
+                for (int y = 0; y < height; y++)
+                    game.Map.GetTile(new TilePosition(x, y)).Terrain = x <= 3 || x >= 8 ? TerrainType.Plains : TerrainType.Ocean;
+            return game;
+        }
+
+        private static T Place<T>(Game game, T unit, int owner, int x, int y) where T : Unit
+        {
+            unit.UnitId = game.NextUnitId();
+            unit.OwnerId = owner;
+            unit.Position = new TilePosition(x, y);
+            game.Players[owner].Units.Add(unit);
+            game.Map.GetTile(unit.Position).Units.Add(unit);
+            return unit;
+        }
+
+        private static Structure AddCity(Game game, int owner, int x, int y)
+        {
+            var position = new TilePosition(x, y);
+            Structure city = game.CreateStructure(typeof(City), position, owner);
+            game.Players[owner].Structures.Add(city);
+            game.Map.GetTile(position).Structure = city;
+            game.Map.GetTile(position).OwnerId = owner;
+            return city;
+        }
+
+        private static void MoveTo(Game game, Unit unit, int x, int y)
+        {
+            game.Map.GetTile(unit.Position).Units.Remove(unit);
+            unit.Position = new TilePosition(x, y);
+            game.Map.GetTile(unit.Position).Units.Add(unit);
+        }
+
+        // ───────────────────────── checks ─────────────────────────
+
+        private static void Boarding()
+        {
+            Game game = TwoIslands();
+            var ship = Place(game, new Transport(), 0, 4, 2);
+            var army = Place(game, new Army(), 0, 3, 2);
+            var far = Place(game, new Army(), 0, 1, 2);
+            var tired = Place(game, new Tank(), 0, 3, 3);
+            tired.MovementPoints = 0;
+            var enemy = Place(game, new Army(), 1, 3, 1);
+            var plane = Place(game, new Fighter(), 0, 3, 4);
+
+            Check(game.CanBoard(army, ship, out _), "a land unit beside its own transport may board");
+            Check(!game.CanBoard(far, ship, out _), "a unit two tiles away may not");
+            Check(!game.CanBoard(tired, ship, out _), "a unit with no movement left may not");
+            Check(!game.CanBoard(enemy, ship, out _), "another player's unit may not");
+            Check(!game.CanBoard(plane, ship, out _), "an aircraft may not");
+
+            Check(game.BoardTransport(army, ship), "boarding succeeds");
+            Check(ship.LoadedUnits.Contains(army) && army.CarriedBy == ship, "the unit is aboard and knows its ship");
+            Check(army.Position.X == -1 && !game.Map.GetTile(new TilePosition(3, 2)).Units.Contains(army), "it has left the map");
+            Check(army.MovementPoints == 0, "boarding ends its move");
+            Check(game.Players[0].Units.Contains(army), "it is still in its owner's unit list");
+
+            for (int i = 0; i < Transport.MAX_CAPACITY - 1; i++)
+                game.BoardTransport(Place(game, new Army(), 0, 3, 2), ship);
+            Check(ship.LoadedUnits.Count == Transport.MAX_CAPACITY, $"it holds {Transport.MAX_CAPACITY}");
+            Check(!game.CanBoard(Place(game, new Army(), 0, 3, 2), ship, out _), "and no more than that");
+        }
+
+        private static void Unloading()
+        {
+            Game game = TwoIslands();
+            var ship = Place(game, new Transport(), 0, 4, 2);
+            var army = Place(game, new Army(), 0, 3, 2);
+            var tank = Place(game, new Tank(), 0, 3, 3);
+            game.BoardTransport(army, ship);
+            game.BoardTransport(tank, ship);
+
+            MoveTo(game, ship, 7, 2);
+            Place(game, new Army(), 1, 8, 1);            // enemy unit on one shore tile
+            AddCity(game, 1, 8, 3);                      // enemy city on another
+
+            List<TilePosition> tiles = game.GetUnloadTiles(ship, army);
+            Check(tiles.Count == 1 && tiles[0].Equals(new TilePosition(8, 2)), "only the free shore tile is offered (not the enemy unit's, not the enemy city's, not water)");
+            Check(!game.UnloadFromTransport(ship, army, new TilePosition(8, 1)), "landing on an enemy unit is refused");
+            Check(!game.UnloadFromTransport(ship, army, new TilePosition(6, 2)), "landing on water is refused");
+
+            Check(game.UnloadFromTransport(ship, army, new TilePosition(8, 2)), "landing on the free tile succeeds");
+            Check(army.Position.Equals(new TilePosition(8, 2)) && game.Map.GetTile(army.Position).Units.Contains(army), "the unit is on that tile");
+            Check(army.CarriedBy == null && !ship.LoadedUnits.Contains(army), "and no longer aboard");
+            Check(army.MovementPoints == 0, "it cannot move again this turn");
+            Check(game.Map.GetTile(new TilePosition(8, 2)).OwnerId == 0, "the tile is claimed");
+            Check(ship.LoadedUnits.Count == 1, "the other passenger is still aboard");
+        }
+
+        private static void Sinking()
+        {
+            Game game = TwoIslands();
+            var ship = Place(game, new Transport(), 0, 4, 2);
+            var a = Place(game, new Army(), 0, 3, 2);
+            var b = Place(game, new Tank(), 0, 3, 3);
+            var ashore = Place(game, new Army(), 0, 2, 2);
+            game.BoardTransport(a, ship);
+            game.BoardTransport(b, ship);
+
+            // What combat does when a ship is destroyed
+            ship.Life = 0;
+            game.Map.GetTile(ship.Position).Units.Remove(ship);
+            game.Players[0].Units.Remove(ship);
+            game.PurgeLostCargo();
+
+            Check(!game.Players[0].Units.Contains(a) && !game.Players[0].Units.Contains(b), "both passengers are removed from their owner");
+            Check(a.Life == 0 && b.Life == 0, "and are dead");
+            Check(game.Players[0].Units.Contains(ashore), "a unit that was not aboard is untouched");
+            Check(game.ProductionMessages.Count == 2, "each loss is reported");
+
+            game.PurgeLostCargo();
+            Check(game.Players[0].Units.Count == 1, "running the purge again changes nothing");
+        }
+
+        private static void CarrierLaunch()
+        {
+            Game game = TwoIslands();
+            var carrier = Place(game, new Carrier(), 0, 5, 2);
+            var fighter = new Fighter { UnitId = game.NextUnitId(), OwnerId = 0, Position = new TilePosition(-1, -1), HomeBaseId = -2, Fuel = 1, CarriedBy = carrier };
+            game.Players[0].Units.Add(fighter);
+            carrier.DockedAircraft.Add(fighter);
+
+            Check(game.LaunchFromCarrier(carrier, fighter), "a docked aircraft can be launched");
+            Check(fighter.Position.X >= 0 && Math.Max(Math.Abs(fighter.Position.X - 5), Math.Abs(fighter.Position.Y - 2)) == 1, "it appears on a tile beside the carrier");
+            Check(fighter.HomeBaseId == -1 && fighter.CarriedBy == null && !carrier.DockedAircraft.Contains(fighter), "it is airborne and off the carrier");
+            Check(fighter.Fuel == fighter.MaxFuel, "it is refuelled");
+
+            var bomber = new Bomber { UnitId = game.NextUnitId(), OwnerId = 0, Position = new TilePosition(-1, -1), HomeBaseId = -2, CarriedBy = carrier };
+            game.Players[0].Units.Add(bomber);
+            carrier.DockedAircraft.Add(bomber);
+            carrier.Life = 0;
+            game.Map.GetTile(carrier.Position).Units.Remove(carrier);
+            game.Players[0].Units.Remove(carrier);
+            game.PurgeLostCargo();
+            Check(!game.Players[0].Units.Contains(bomber), "an aircraft still docked is lost with a sunk carrier");
+            Check(game.Players[0].Units.Contains(fighter), "the one already launched is not");
+        }
+
+        private static void Landmasses()
+        {
+            Game game = TwoIslands();
+            int[,] ids = game.ComputeLandmasses();
+            Check(ids[0, 0] != 0 && ids[11, 0] != 0 && ids[0, 0] != ids[11, 0], "two islands are two land masses");
+            Check(ids[5, 2] == 0, "water belongs to none");
+
+            for (int x = 4; x <= 7; x++)
+                game.Map.GetTile(new TilePosition(x, 0)).HasBridge = true;
+            ids = game.ComputeLandmasses();
+            Check(ids[0, 0] == ids[11, 0], "a bridge across joins them into one");
+        }
+
+        private static void AiCrossing()
+        {
+            Game game = TwoIslands();
+            game.Players[1].Name = "AI";
+            AddCity(game, 1, 1, 2);                 // the AI's island (left)
+            AddCity(game, 0, 10, 2);                // the human's island (right)
+            Place(game, new Army(), 1, 2, 1);
+            Place(game, new Army(), 1, 2, 2);
+            Place(game, new Tank(), 1, 2, 3);
+            var ship = Place(game, new Transport(), 1, 4, 3);
+            foreach (Player p in game.Players) p.UpdateVision(game.Map);
+
+            int rightIsland = game.ComputeLandmasses()[10, 2];
+            var ai = new AIController(game, AIPlaystyle.Balanced);
+
+            int boardedOnTurn = 0, landedOnTurn = 0;
+            for (int turn = 1; turn <= 14 && landedOnTurn == 0; turn++)
+            {
+                game.CurrentPlayerIndex = 1;
+                ai.ExecuteAITurn(game.Players[1]);
+
+                if (boardedOnTurn == 0 && ship.LoadedUnits.Count > 0) boardedOnTurn = turn;
+                int[,] ids = game.ComputeLandmasses();
+                if (game.Players[1].Units.Any(u => u is LandUnit && u.Position.X >= 0 && ids[u.Position.X, u.Position.Y] == rightIsland))
+                    landedOnTurn = turn;
+
+                game.NextTurn();    // wraps to player 0 and runs the end-of-round mechanics
+                game.NextTurn();    // back to the AI
+            }
+
+            Check(boardedOnTurn > 0, boardedOnTurn > 0 ? $"its troops boarded the transport (turn {boardedOnTurn})" : "its troops boarded the transport");
+            Check(landedOnTurn > 0, landedOnTurn > 0 ? $"and were put ashore on the enemy island (turn {landedOnTurn})" : "and were put ashore on the enemy island within 14 turns");
+            Check(game.Players[1].Units.All(u => u.Position.X >= 0 || u.CarriedBy != null || IsStored(game.Players[1], u)),
+                "no AI unit is left off the map without being aboard or in storage");
+        }
+
+        private static bool IsStored(Player player, Unit unit) =>
+            player.Structures.OfType<City>().Any(c => c.Barracks.Contains(unit) || c.MotorPool.Contains(unit) || c.Airport.Contains(unit))
+            || player.Structures.OfType<Base>().Any(b => b.Barracks.Contains(unit) || b.MotorPool.Contains(unit) || b.Airport.Contains(unit) || b.Shipyard.Contains(unit));
+    }
+}

@@ -1258,6 +1258,21 @@ namespace EmpireGame
             if (unit is Satellite)
                 return; // nothing else applies in orbit
 
+            // What the viewer's own transport or carrier has aboard: one small amber pip per
+            // unit, down the left edge. An opponent's load is not shown.
+            if (own)
+            {
+                int aboard = unit is Transport transport ? transport.LoadedUnits.Count
+                           : unit is Carrier carrier ? carrier.DockedAircraft.Count : 0;
+                float size = Math.Max(2f, MathF.Round(ts / 10f));
+                for (int i = 0; i < aboard; i++)
+                {
+                    float py = oy + ts - 3f - (i + 1) * (size + 1f);
+                    FillRectBlend(pBackBuffer, stride, ox + 1, py - 1, size + 2, size + 2, Color.FromRgb(10, 10, 10), 0.9f);
+                    FillRectBlend(pBackBuffer, stride, ox + 2, py, size, size, Color.FromRgb(255, 190, 60), 1f);
+                }
+            }
+
             // Life bar when damaged. On a structure tile it sits at the top, because the
             // structure's own damage bar uses the bottom.
             if (unit.MaxLife > 0 && unit.Life < unit.MaxLife)

@@ -1,4 +1,4 @@
-﻿using System.Configuration;
+using System.Configuration;
 using System.Data;
 using System.Windows;
 
@@ -11,32 +11,31 @@ namespace Empire
     {
         protected override void OnStartup(StartupEventArgs e)
         {
-            // Developer aid: "Empire.exe --render-preview <folder>" writes sample map renders as
-            // PNGs and exits without opening the game (see EmpireGame.RenderPreview).
-            int flag = System.Array.IndexOf(e.Args, "--render-preview");
-            bool measureStarts = false;
-            if (flag < 0)
+            // Developer switches. Each takes a folder for its output and exits without opening
+            // the game:
+            //   --render-preview  stills of a sample map, the combat window, icons, the main window
+            //   --measure-starts  how far apart players start, over many generated maps
+            //   --self-test       engine rule checks; exit code 0 only if all pass
+            foreach (string name in new[] { "--render-preview", "--measure-starts", "--self-test" })
             {
-                // "Empire.exe --measure-starts <folder>" generates many maps and reports how far
-                // apart the players start (see RenderPreview.MeasureStarts).
-                flag = System.Array.IndexOf(e.Args, "--measure-starts");
-                measureStarts = flag >= 0;
-            }
-            if (flag >= 0 && flag + 1 < e.Args.Length)
-            {
+                int flag = System.Array.IndexOf(e.Args, name);
+                if (flag < 0 || flag + 1 >= e.Args.Length)
+                    continue;
+
+                string folder = e.Args[flag + 1];
                 int exitCode = 0;
-                // The preview creates and discards windows; none of them closing should
-                // end the run early.
+                // These create and discard windows; none of them closing should end the run.
                 ShutdownMode = ShutdownMode.OnExplicitShutdown;
                 try
                 {
-                    if (measureStarts) EmpireGame.RenderPreview.MeasureStarts(e.Args[flag + 1]);
-                    else EmpireGame.RenderPreview.Run(e.Args[flag + 1]);
+                    if (name == "--render-preview") EmpireGame.RenderPreview.Run(folder);
+                    else if (name == "--measure-starts") EmpireGame.RenderPreview.MeasureStarts(folder);
+                    else if (!EmpireGame.EngineSelfTest.Run(folder)) exitCode = 2;
                 }
                 catch (System.Exception ex)
                 {
                     exitCode = 1;
-                    try { System.IO.File.WriteAllText(System.IO.Path.Combine(e.Args[flag + 1], "error.txt"), ex.ToString()); }
+                    try { System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "error.txt"), ex.ToString()); }
                     catch { /* nowhere left to report it */ }
                 }
                 Shutdown(exitCode);
