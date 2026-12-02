@@ -115,6 +115,10 @@ namespace EmpireGame
             int playerCount = gameSettings.NumberOfOpponents + 1; // +1 for human player
             TILE_SIZE = gameSettings.InitialTileSize;
 
+            // No seed asked for: choose one, and keep it, so this map can be had again
+            if (gameSettings.Seed <= 0)
+                gameSettings.Seed = Random.Shared.Next(1, int.MaxValue);
+
             game = new Game(mapSize, mapSize, playerCount,
                 gameSettings.StartingGold,
                 gameSettings.StartingSteel,
@@ -179,6 +183,7 @@ namespace EmpireGame
 
             messageLog.AddMessage($"Welcome, {gameSettings.CommanderName}!", MessageType.Success);
             messageLog.AddMessage($"Empire Game initialized on {gameSettings.MapType} map.", MessageType.Success);
+            messageLog.AddMessage($"Map seed: {gameSettings.Seed}", MessageType.Info);
             messageLog.AddMessage($"Starting resources: 💰{gameSettings.StartingGold} ⚙️{gameSettings.StartingSteel} 🛢️{gameSettings.StartingOil}", MessageType.Info);
 
             // Debug messages...
@@ -388,7 +393,9 @@ namespace EmpireGame
         // Remove or comment out SetupTestScenario - we don't need it anymore
         private void GenerateMap()
         {
-            Random rand = new Random();
+            // Everything that shapes the map draws from this one generator, in a fixed order,
+            // so the seed alone reproduces the map.
+            Random rand = new Random(gameSettings.Seed);
 
             // Step 1: Initialize everything as ocean
             for (int x = 0; x < game.Map.Width; x++)
@@ -5545,14 +5552,137 @@ namespace EmpireGame
         // RenderMap that had drifted (it dropped the mine markers and supply lines).
         private void RenderMapFromHumanPerspective() => RenderMap();
 
+        // ───────────────────────── Save and load ─────────────────────────
+
+        private static string SaveFolder
+        {
+            get
+            {
+                string folder = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Empire Saves");
+                System.IO.Directory.CreateDirectory(folder);
+                return folder;
+            }
+        }
+
+        // A game is saved between the player's own actions. In the middle of an AI turn, a
+        // move animation or a satellite placement the engine holds half-finished work in
+        // queues that the save file does not carry.
+        private bool IsQuietEnoughToSave(string action)
+        {
+            if (game == null)
+                return false;
+            if (!IsHumanInputAllowed() || _aiReplayRunning || isSelectingGeosyncLocation)
+            {
+                MessageDialog.Show(this, $"Wait until it is your turn and nothing is moving, then {action}.", "Not Now");
+                return false;
+            }
+            return true;
+        }
+
         private void SaveGameButton_Click(object sender, RoutedEventArgs e)
         {
-            MessageDialog.Show(this, "Save not yet implemented.", "Save Game");
+            if (!IsQuietEnoughToSave("save"))
+                return;
+
+            var dialog = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = "Save Game",
+                Filter = SaveGame.FileFilter,
+                InitialDirectory = SaveFolder,
+                FileName = $"{gameSettings.CommanderName} turn {game.TurnNumber}.empire.json",
+                AddExtension = false,
+                OverwritePrompt = true
+            };
+            if (dialog.ShowDialog(this) != true)
+                return;
+
+            try
+            {
+                SaveGame.Save(dialog.FileName, game, gameSettings, messageLog.Items, TILE_SIZE);
+                AddMessage($"Game saved to {System.IO.Path.GetFileName(dialog.FileName)}.", MessageType.Success);
+            }
+            catch (Exception ex)
+            {
+                MessageDialog.Show(this, $"The game could not be saved.\n\n{ex.Message}", "Save Game");
+            }
         }
 
         private void LoadGameButton_Click(object sender, RoutedEventArgs e)
         {
-            MessageDialog.Show(this, "Load not yet implemented.", "Load Game");
+            if (!IsQuietEnoughToSave("load"))
+                return;
+
+            var dialog = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "Load Game",
+                Filter = SaveGame.FileFilter,
+                InitialDirectory = SaveFolder
+            };
+            if (dialog.ShowDialog(this) != true)
+                return;
+
+            // Read the whole file before touching the game in play: a file that cannot be
+            // read leaves the current game exactly as it was.
+            SaveGame.Loaded loaded;
+            try
+            {
+                loaded = SaveGame.Load(dialog.FileName);
+            }
+            catch (Exception ex)
+            {
+                MessageDialog.Show(this, $"That file could not be loaded.\n\n{ex.Message}", "Load Game");
+                return;
+            }
+
+            InstallLoadedGame(loaded, System.IO.Path.GetFileName(dialog.FileName));
+        }
+
+        // Replaces the game in play with a loaded one. The counterpart of InitializeGame
+        // for a game that already exists: nothing is generated, everything that pointed at
+        // the old game (renderer, AI controller, selection, effects in flight) is replaced.
+        internal void InstallLoadedGame(SaveGame.Loaded loaded, string fileName)
+        {
+            ClearSelection();
+            isSelectingGeosyncLocation = false;
+            geosyncToPlace = null;
+
+            gameSettings = loaded.Settings;
+            game = loaded.Game;
+            TILE_SIZE = loaded.TileSize;
+
+            messageLog = new MessageLog();
+            foreach (GameMessage message in loaded.Messages)
+                messageLog.Items.Add(message);
+
+            mapRenderer = new MapRenderer(game, TILE_SIZE) { ShowGrid = showGrid };
+            _effectsLayer?.Children.Clear();
+            _slidingUnit = null;
+            _slidingVisual = null;
+            _hiddenUnits.Clear();
+            _oddsPopup = null;
+            _oddsTile = new TilePosition(-1, -1);
+
+            // The AI controller keeps nothing between turns that the game does not hold
+            aiController = new AIController(game);
+
+            EnableGameControls();
+            messageLog.AddMessage($"Game loaded from {fileName}: turn {game.TurnNumber}, map seed {gameSettings.Seed}.", MessageType.Success);
+            UpdateMessageLog();
+
+            RenderMap();
+            UpdateGameInfo();
+            UpdateNextButton();
+            UpdateEndTurnButtonImage();
+            UpdateResourceDisplay();
+            UpdateZoomDisplay();
+
+            // Open on the player's own territory rather than wherever the last game was looking
+            Player human = game.Players[0];
+            if (human.Structures.Count > 0)
+                CenterOnPosition(human.Structures[0].Position);
+            else if (human.Units.Count > 0)
+                CenterOnPosition(human.Units[0].Position);
         }
 
         private void UpdateSubmarineDisplay(Submarine submarine)

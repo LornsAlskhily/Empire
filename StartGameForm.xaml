@@ -308,6 +308,27 @@
                              Padding="3"/>
                 </StackPanel>
 
+                <!-- Map seed -->
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,20">
+                    <TextBlock Text="Map seed:"
+                               Foreground="White"
+                               FontSize="14"
+                               FontWeight="Bold"
+                               Width="80"
+                               VerticalAlignment="Center"/>
+                    <TextBox x:Name="SeedTextBox"
+                             Text=""
+                             Width="100"
+                             FontSize="12"
+                             Padding="3"
+                             ToolTip="A number that fixes the map: the same seed, map type, size and opponents give the same map. Leave blank for a random one."/>
+                    <TextBlock Text="blank = random"
+                               Foreground="#FF9AA5B1"
+                               FontSize="11"
+                               Margin="8,0,0,0"
+                               VerticalAlignment="Center"/>
+                </StackPanel>
+
                 <!-- Initial Tile Size -->
                 <TextBlock Text="Initial Zoom Level:"
                            Foreground="White"

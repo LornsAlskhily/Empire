@@ -92,6 +92,28 @@ The AI ferries through `AIController.HandleFerrying`: it numbers the land masses
 
 **Production**: a structure adds its points each round (Base 10, City 8, more with Industry); when the total reaches the item's `TotalCost` the unit is created and what is left over carries to the next queued item (`Game.LeftoverProduction`). With nothing queued the leftover is dropped, and capture resets a structure's progress to zero.
 
+**Map seed**: `GameSettings.Seed` feeds the one `Random` that `GenerateMap` hands to every generator and to
+start placement, so the same seed with the same map type, size and opponent count gives the same map. 0 means
+random; `InitializeGame` replaces it with the seed it chose and logs it. Anything added to map generation must
+draw from that `rand`, in a fixed order, or seeds stop reproducing. Combat and the AI use their own generators
+on purpose: a seed fixes the map, not the game.
+
+**Save and load** (`Services/SaveGame.cs`, Save/Load buttons in the top bar, files in Documents\Empire Saves as
+`*.empire.json`, `"format": 1`). Every unit and structure is written once in a flat list and referred to by its
+position in it. Two rules for keeping it correct:
+- A public get/set property of a plain type (int, double, bool, string, enum, `TilePosition`) on a unit,
+  structure, player, tile-less model object or the settings is saved by reflection with no code change.
+- A new **link or collection** (a list of units, a dictionary, a reference to another object) is not. Add it to
+  both the `Write…` and `Read…` halves, and to `CollectEverything` if it can hold a unit or structure that is in
+  no other list.
+The `Save and load` section of `--self-test` dumps every public property reachable from a game by reflection
+(`GraphDump`, which knows nothing about the file layout) before saving and after loading, so a forgotten link
+fails there. The turn-resolution queues (`ProductionMessages`, `PendingCombatReplays`, `PendingASATKills`,
+`CompletedBases`, `CompletedBridges`) are not saved; the buttons refuse unless it is the player's turn and
+nothing is animating. Private state other than the id counters (`Game.IdCounters`) is not saved either, and the
+AI controller is rebuilt on load, so it must keep nothing between turns that the game does not hold.
+`MainWindow.InstallLoadedGame` is the counterpart of `InitializeGame` for a loaded game.
+
 **Sapper building**: Sappers construct Bases and Bridges over multiple turns via `Game.ProcessSapperBuilding()` — check here when changing construction rules.
 
 **Movement orders**: Right-click sets a multi-turn waypoint; `Orders` (waypoints, targets) attach to `Unit`, while `AutomaticOrder` (in `Services/`) represents queued background movement (Patrol, Return-to-Base) dispatched by the engine each turn.

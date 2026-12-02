@@ -966,6 +966,17 @@ public class Game
     // cancelled each other's waypoints.
     public int NextUnitId() => nextUnitId++;
 
+    /// <summary>
+    /// The next unit and structure ids to hand out. Only a saved game reads or sets these:
+    /// a loaded game must carry on numbering where the saved one stopped, or a new unit
+    /// would share an id with an old one.
+    /// </summary>
+    internal (int NextUnit, int NextStructure) IdCounters
+    {
+        get => (nextUnitId, nextStructureId);
+        set => (nextUnitId, nextStructureId) = value;
+    }
+
     private Unit CreateUnit(Type unitType, TilePosition position, int ownerId)
     {
         var unit = (Unit)Activator.CreateInstance(unitType);

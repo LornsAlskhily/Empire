@@ -141,6 +141,10 @@
                     </StackPanel>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Button x:Name="SaveGameButton" Content="Save" Height="30" Padding="12,0" Margin="0,0,6,0"
+                                Click="SaveGameButton_Click" ToolTip="Save this game to a file"/>
+                        <Button x:Name="LoadGameButton" Content="Load" Height="30" Padding="12,0" Margin="0,0,14,0"
+                                Click="LoadGameButton_Click" ToolTip="Load a saved game"/>
                         <Button x:Name="ToggleGridButton" Content="Grid" Height="30" Padding="12,0" Margin="0,0,14,0"
                                 Click="ToggleGridButton_Click" ToolTip="Show or hide the tile grid"/>
                         <Button x:Name="ToggleMinimapButton" Content="Map" Height="30" Padding="12,0" Margin="0,0,14,0"

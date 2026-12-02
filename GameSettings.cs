@@ -18,6 +18,15 @@ namespace EmpireGame
         public int AnimationDelay { get; set; }
         public List<AIPersonality> AIPersonalities { get; set; }
 
+        /// <summary>
+        /// The number the map is generated from. The same seed with the same map type, size
+        /// and number of opponents gives the same terrain, resources and starting places.
+        /// 0 means "pick one": InitializeGame replaces it with the seed it chose, so the
+        /// value here is always the one that made the current map. Fights and AI decisions
+        /// do not draw from it; two games on one seed play out differently.
+        /// </summary>
+        public int Seed { get; set; }
+
         public GameSettings()
         {
             // Default values
