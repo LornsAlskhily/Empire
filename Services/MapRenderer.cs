@@ -853,6 +853,19 @@ namespace EmpireGame
         /// <summary>Diameter of the owner ring drawn behind a unit, in pixels.</summary>
         public int OwnerRingDiameter => 2 * (int)((tileSize / 2.0 - 1) * 0.95);
 
+        /// <summary>The flat colour that stands for a terrain (minimap, swatches).</summary>
+        public static Color TerrainColor(TerrainType terrain) => terrain switch
+        {
+            TerrainType.Ocean => OceanColor,
+            TerrainType.CoastalWater => CoastalWaterColor,
+            TerrainType.Land => LandColor,
+            TerrainType.Plains => PlainsColor,
+            TerrainType.Forest => ForestColor,
+            TerrainType.Hills => HillsColor,
+            TerrainType.Mountain => MountainColor,
+            _ => LandColor
+        };
+
         public static Color PlayerColor(int playerId) =>
             playerId < 0 || playerId >= PlayerColors.Length ? Colors.Gray : PlayerColors[playerId];
 

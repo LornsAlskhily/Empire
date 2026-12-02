@@ -2402,7 +2402,11 @@ public class Game
         return bonus;
     }
 
-    private int GetTerrainDefenseBonus(TerrainType terrain)
+    /// <summary>
+    /// What a defender on this terrain adds to its roll in combat. This, not
+    /// Tile.GetDefenseBonus, is the terrain bonus the fights use.
+    /// </summary>
+    public static int GetTerrainDefenseBonus(TerrainType terrain)
     {
         return terrain switch
         {

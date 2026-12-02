@@ -29,6 +29,13 @@ namespace EmpireGame
         /// <summary>A turn separator ("=== Turn 5 begins ==="), drawn as a ruled heading.</summary>
         public bool IsDivider { get; set; }
 
+        /// <summary>
+        /// The first map position written in the text as "(x,y)", if any. Clicking such a
+        /// message in the log takes the view there.
+        /// </summary>
+        public TilePosition? Location { get; set; }
+        public bool HasLocation => Location.HasValue;
+
         public GameMessage(string text, MessageType type)
         {
             Text = text;
@@ -67,6 +74,10 @@ namespace EmpireGame
 
                 Glyphs.TrySplit(text, out string iconKey, out string rest);
                 message = new GameMessage(rest, type) { IconKey = iconKey ?? DefaultIcon(type) };
+
+                var place = System.Text.RegularExpressions.Regex.Match(rest, @"\((\d{1,3})\s*,\s*(\d{1,3})\)");
+                if (place.Success)
+                    message.Location = new TilePosition(int.Parse(place.Groups[1].Value), int.Parse(place.Groups[2].Value));
             }
 
             Items.Add(message);

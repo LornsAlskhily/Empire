@@ -77,7 +77,8 @@
                                         <Border Grid.Column="2" Height="1" VerticalAlignment="Center" Background="{StaticResource BorderStrongBrush}"/>
                                     </Grid>
 
-                                    <Grid x:Name="MessageRow" Margin="0,1">
+                                    <Grid x:Name="MessageRow" Margin="0,1" Background="Transparent"
+                                          MouseLeftButtonUp="MessageRow_MouseLeftButtonUp">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="3"/>
                                             <ColumnDefinition Width="Auto"/>
@@ -93,6 +94,10 @@
                                     </Grid>
                                 </Grid>
                                 <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding HasLocation}" Value="True">
+                                        <Setter TargetName="MessageRow" Property="Cursor" Value="Hand"/>
+                                        <Setter TargetName="MessageRow" Property="ToolTip" Value="Click to go to this place on the map"/>
+                                    </DataTrigger>
                                     <DataTrigger Binding="{Binding IsDivider}" Value="True">
                                         <Setter TargetName="DividerRow" Property="Visibility" Value="Visible"/>
                                         <Setter TargetName="MessageRow" Property="Visibility" Value="Collapsed"/>
@@ -161,6 +166,13 @@
                        MouseMove="MapCanvas_MouseMove"
                        MouseLeave="MapCanvas_MouseLeave"/>
             </ScrollViewer>
+
+            <!-- What is under the pointer: terrain, cost to enter, defence, owner, structure, units -->
+            <Border x:Name="TileHintPanel" Grid.Row="1" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                    Margin="12,0,0,28" Padding="10,6" CornerRadius="6" IsHitTestVisible="False"
+                    Background="#E6101826" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1">
+                <StackPanel x:Name="TileHintContent" Orientation="Horizontal"/>
+            </Border>
 
             <!-- Minimap: the whole map at a glance, a box for what is on screen, click or drag to go there -->
             <Border x:Name="MinimapPanel" Grid.Row="1" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,28,28"

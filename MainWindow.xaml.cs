@@ -2024,7 +2024,145 @@ namespace EmpireGame
             _oddsTile = new TilePosition(-1, -1);
         }
 
-        private void MapCanvas_MouseLeave(object sender, MouseEventArgs e) => HideAttackOdds();
+        private void MapCanvas_MouseLeave(object sender, MouseEventArgs e)
+        {
+            HideAttackOdds();
+            HideTileHint();
+        }
+
+        // --------- what is under the pointer ---------
+        // A strip at the bottom-left of the map, filled in as the pointer moves: terrain,
+        // what it costs the selected unit to enter, the defender's bonus, the resource, the
+        // owner, and any structure and units - limited to what the player can see. Finding
+        // any of this used to take a click, which also dropped the current selection.
+
+        private TilePosition _hintTile = new TilePosition(-1, -1);
+
+        private void HideTileHint()
+        {
+            TileHintPanel.Visibility = Visibility.Collapsed;
+            _hintTile = new TilePosition(-1, -1);
+        }
+
+        private void AddHint(string text, System.Windows.Media.Brush foreground = null, System.Windows.Media.Color? swatch = null, bool bold = false)
+        {
+            if (TileHintContent.Children.Count > 0)
+                TileHintContent.Children.Add(new TextBlock
+                {
+                    Text = "\u00b7",
+                    Margin = new Thickness(8, 0, 8, 0),
+                    Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush"),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+
+            if (swatch.HasValue)
+                TileHintContent.Children.Add(new Border
+                {
+                    Width = 10,
+                    Height = 10,
+                    CornerRadius = new CornerRadius(2),
+                    Margin = new Thickness(0, 0, 6, 0),
+                    Background = new SolidColorBrush(swatch.Value),
+                    BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(120, 255, 255, 255)),
+                    BorderThickness = new Thickness(1),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+
+            TileHintContent.Children.Add(new TextBlock
+            {
+                Text = text,
+                FontSize = 12,
+                FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
+                Foreground = foreground ?? System.Windows.Media.Brushes.White,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+
+        private string OwnerName(int playerId) =>
+            game.Players.FirstOrDefault(p => p.PlayerId == playerId)?.Name ?? "Nobody";
+
+        private void UpdateTileHint(TilePosition position)
+        {
+            if (position.Equals(_hintTile))
+                return;
+            _hintTile = position;
+
+            Player human = game.Players[0];
+            Tile tile = game.Map.GetTile(position);
+            var muted = (System.Windows.Media.Brush)FindResource("TextMutedBrush");
+            TileHintContent.Children.Clear();
+            TileHintPanel.Visibility = Visibility.Visible;
+
+            if (!human.FogOfWar.TryGetValue(position, out VisibilityLevel visibility) || visibility == VisibilityLevel.Hidden)
+            {
+                AddHint($"Unexplored ({position.X},{position.Y})", muted);
+                return;
+            }
+
+            AddHint($"{GetTerrainDisplayName(tile.Terrain)} ({position.X},{position.Y})", null, MapRenderer.TerrainColor(tile.Terrain), bold: true);
+
+            // Cost to enter, for the selected unit if there is one, otherwise for a land unit
+            bool forSelected = selectedUnit != null && selectedUnit.OwnerId == human.PlayerId && selectedUnit.Position.X >= 0;
+            Unit mover = forSelected ? selectedUnit : new Army();
+            string who = forSelected ? selectedUnit.GetName() : "Land units";
+            double cost = tile.GetMovementCost(mover);
+            if (!tile.CanUnitEnter(mover) || cost == double.MaxValue)
+                AddHint($"{who}: cannot enter", new SolidColorBrush(System.Windows.Media.Color.FromRgb(255, 130, 120)));
+            else
+                AddHint($"{who}: {cost:0.#} to enter");
+
+            int defence = Game.GetTerrainDefenseBonus(tile.Terrain);
+            if (defence > 0)
+                AddHint($"Defender +{defence}", System.Windows.Media.Brushes.LightBlue);
+
+            if (tile.HasBridge)
+                AddHint("Bridge", System.Windows.Media.Brushes.SandyBrown);
+
+            if (tile.Resource != ResourceType.None && (tile.Resource != ResourceType.Uranium || human.HasHighTechnology))
+                AddHint(ResourceRegistry.Get(tile.Resource).DisplayName, System.Windows.Media.Brushes.Gold);
+
+            if (visibility != VisibilityLevel.Visible)
+            {
+                AddHint("not in view", muted);
+                return;
+            }
+
+            if (tile.Structure != null)
+            {
+                Structure s = tile.Structure;
+                AddHint($"{s.GetName()}  {s.Life}/{s.MaxLife}  ({OwnerName(s.OwnerId)})", null, MapRenderer.PlayerColor(s.OwnerId));
+            }
+            else if (tile.OwnerId >= 0)
+            {
+                AddHint($"{OwnerName(tile.OwnerId)}'s ground", null, MapRenderer.PlayerColor(tile.OwnerId));
+            }
+
+            List<Unit> units = tile.Units.Where(u => !(u is Satellite)).ToList();
+            if (units.Count > 0)
+            {
+                Unit top = units[0];
+                // An enemy spy still in disguise reads as the Army it appears to be
+                string name = top is Spy spy && !spy.IsRevealed && top.OwnerId != human.PlayerId ? "Army" : top.GetName();
+                string more = units.Count > 1 ? $"  +{units.Count - 1} more" : "";
+                AddHint($"{name}{(top.IsVeteran ? " (veteran)" : "")}  {top.Life}/{top.MaxLife}  ({OwnerName(top.OwnerId)}){more}",
+                    null, MapRenderer.PlayerColor(top.OwnerId));
+            }
+
+            if (tile.Units.Any(u => u is Satellite))
+                AddHint("satellite overhead", muted);
+        }
+
+        // --------- log: go to the place a message names ---------
+
+        private void MessageRow_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.DataContext is GameMessage message
+                && message.Location is TilePosition place && game.Map.IsValidPosition(place))
+            {
+                CenterOnPosition(place);
+                FlashTile(place);
+            }
+        }
 
         private void UpdateAttackOdds(TilePosition tile)
         {
@@ -2164,8 +2302,8 @@ namespace EmpireGame
         {
             Point hover = e.GetPosition(MapCanvas);
             var hoverTile = new TilePosition((int)(hover.X / TILE_SIZE), (int)(hover.Y / TILE_SIZE));
-            if (game.Map.IsValidPosition(hoverTile)) UpdateAttackOdds(hoverTile);
-            else HideAttackOdds();
+            if (game.Map.IsValidPosition(hoverTile)) { UpdateAttackOdds(hoverTile); UpdateTileHint(hoverTile); }
+            else { HideAttackOdds(); HideTileHint(); }
 
             if (!isSelectingBomberTarget || bomberForMission == null) return;
 
@@ -3641,11 +3779,12 @@ namespace EmpireGame
                 TileMovementCostText.Foreground = System.Windows.Media.Brushes.LightGray;
             }
 
-            // Defense bonus
-            double defenseBonus = tile.GetDefenseBonus(new Army { OwnerId = 0, Position = tilePos });
-            if (defenseBonus > 1.0)
+            // Defense bonus: the figure combat actually adds to a defender's roll here. (This
+            // used to show a percentage from Tile.GetDefenseBonus, which no fight uses.)
+            int defenseBonus = Game.GetTerrainDefenseBonus(tile.Terrain);
+            if (defenseBonus > 0)
             {
-                TileDefenseBonusText.Text = $"+{((defenseBonus - 1.0) * 100):F0}% Defense Bonus";
+                TileDefenseBonusText.Text = $"Defender gets +{defenseBonus} in combat here";
                 TileDefenseBonusText.Foreground = System.Windows.Media.Brushes.LightBlue;
                 TileDefenseBonusText.Visibility = Visibility.Visible;
             }
@@ -6978,6 +7117,7 @@ namespace EmpireGame
                         game.Map.GetTile(beside).Units.Add(foe);
                         human.UpdateVision(game.Map);
                         UpdateAttackOdds(beside);
+                        UpdateTileHint(beside);
                     }
                 }
             }

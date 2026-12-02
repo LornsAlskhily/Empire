@@ -35,6 +35,7 @@ namespace EmpireGame
             Section("Combat odds and fight length", CombatOdds);
             Section("AI moves are recorded for replay", AiMoveRecording);
             Section("Attack odds match real fights", OddsEstimate);
+            Section("Message log", MessageLogRules);
 
             report.AppendLine();
             report.AppendLine(failures == 0 ? "ALL CHECKS PASSED" : $"{failures} CHECK(S) FAILED");
@@ -423,6 +424,31 @@ namespace EmpireGame
             double foughtAverage = hits == 0 ? 0 : damageTotal / (double)hits;
             Check(Math.Abs(foughtHit - hitChance) <= tolerance && Math.Abs(foughtAverage - average) <= 0.25,
                 $"Bomber on a full-strength city: predicted hit {hitChance:P0}, {average:0.0} damage; fought hit {foughtHit:P0}, {foughtAverage:0.0} damage");
+        }
+
+        private static void MessageLogRules()
+        {
+            var log = new MessageLog();
+            log.AddMessage("\U0001F4A5 Enemy mine destroyed!", MessageType.Success);
+            GameMessage blast = log.Items[0];
+            Check(blast.Text == "Enemy mine destroyed!" && blast.IconKey == "Blast", "a leading emoji becomes an icon and leaves the text");
+            Check(!blast.HasLocation, "a message with no coordinates has no location");
+
+            log.AddMessage("\U0001F4CD Waypoint set \u2192 (41,18). Tank will advance over multiple turns.", MessageType.Info);
+            GameMessage waypoint = log.Items[1];
+            Check(waypoint.HasLocation && waypoint.Location.Value.Equals(new TilePosition(41, 18)), "coordinates written as (x,y) are picked up as the message's place");
+
+            log.AddMessage("You captured Port Royal! (2 connected mine(s) also transferred)", MessageType.Success);
+            Check(!log.Items[2].HasLocation, "other brackets are not mistaken for coordinates");
+
+            log.AddMessage("=== Turn 7 begins ===", MessageType.Success);
+            Check(log.Items[3].IsDivider && log.Items[3].Text == "Turn 7 begins", "a turn banner becomes a divider");
+
+            log.AddMessage("\U0001F480 Fighter lost with the carrier.", MessageType.Production, inferType: true);
+            log.AddMessage("\u26A0 Airport at Aldershot full.", MessageType.Production, inferType: true);
+            log.AddMessage("Tank completed at Aldershot.", MessageType.Production, inferType: true);
+            Check(log.Items[4].Type == MessageType.Error && log.Items[5].Type == MessageType.Warning && log.Items[6].Type == MessageType.Production,
+                "engine messages take their kind from their emoji: a loss, a warning, and plain production");
         }
 
         private static bool IsStored(Player player, Unit unit) =>
