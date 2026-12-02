@@ -19,6 +19,11 @@
     // enemy supply line crossing its tile (auto-cleared when no line crosses it).
     public bool IsDisruptingSupply { get; set; }
 
+    // The Transport or Carrier this unit is aboard, or null. A unit aboard is off the map
+    // at (-1,-1) like any stored unit, stays in its owner's unit list, and is lost if the
+    // vessel is (Game.PurgeLostCargo).
+    public Unit CarriedBy { get; set; }
+
     public Unit()
     {
         CurrentOrders = new Orders();

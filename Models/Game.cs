@@ -265,6 +265,10 @@ public class Game
                 sunk.DockedAircraft.Clear();
             }
         }
+
+        // Passengers of anything that just sank (transports, and carriers whose aircraft
+        // were docked through CarriedBy)
+        PurgeLostCargo();
     }
 
     // When a base/city changes hands its garrison does not come along: the stored
@@ -290,12 +294,14 @@ public class Game
         {
             cb.Airport.Clear(); cb.Barracks.Clear(); cb.MotorPool.Clear(); cb.Shipyard.Clear();
             cb.ProductionQueue.Clear();
+            cb.CurrentProductionProgress = 0;   // the old owner's half-built unit does not pass to the captor
             cb.UnitsBeingRepaired.Clear();
         }
         else if (captured is City cc)
         {
             cc.Airport.Clear(); cc.Barracks.Clear(); cc.MotorPool.Clear();
             cc.ProductionQueue.Clear();
+            cc.CurrentProductionProgress = 0;
             cc.UnitsBeingRepaired.Clear();
         }
     }
@@ -731,9 +737,10 @@ public class Game
                 }
             }
 
-            // Remove from queue and reset progress
+            // Remove from queue; what was produced beyond the cost goes to the next item
             baseStructure.ProductionQueue.Dequeue();
-            baseStructure.CurrentProductionProgress = 0;
+            baseStructure.CurrentProductionProgress =
+                LeftoverProduction(baseStructure.CurrentProductionProgress, currentOrder, baseStructure.ProductionQueue.Count);
         }
     }
 
@@ -859,11 +866,21 @@ public class Game
                 }
             }
 
-            // Remove from queue and reset progress
+            // Remove from queue; what was produced beyond the cost goes to the next item
             city.ProductionQueue.Dequeue();
-            city.CurrentProductionProgress = 0;
+            city.CurrentProductionProgress =
+                LeftoverProduction(city.CurrentProductionProgress, currentOrder, city.ProductionQueue.Count);
         }
     }
+
+    /// <summary>
+    /// The production points left over when an item completes. They used to be thrown
+    /// away: a city making 8 a turn spends 24 on a 20-point Army, and the extra 4 was lost
+    /// every time. They now count toward the next item in the queue. With nothing queued
+    /// there is nothing to put them toward, so they are dropped rather than banked.
+    /// </summary>
+    private static double LeftoverProduction(double progress, UnitProductionOrder completed, int stillQueued) =>
+        stillQueued > 0 ? Math.Max(0, progress - completed.TotalCost) : 0;
 
     private void ProcessRepairs(Base baseStructure)
     {
@@ -948,6 +965,17 @@ public class Game
     // here: automatic orders are keyed on UnitId, so units left at the default 0
     // cancelled each other's waypoints.
     public int NextUnitId() => nextUnitId++;
+
+    /// <summary>
+    /// The next unit and structure ids to hand out. Only a saved game reads or sets these:
+    /// a loaded game must carry on numbering where the saved one stopped, or a new unit
+    /// would share an id with an old one.
+    /// </summary>
+    internal (int NextUnit, int NextStructure) IdCounters
+    {
+        get => (nextUnitId, nextStructureId);
+        set => (nextUnitId, nextStructureId) = value;
+    }
 
     private Unit CreateUnit(Type unitType, TilePosition position, int ownerId)
     {
@@ -1685,7 +1713,189 @@ public class Game
         AutomaticOrdersQueue = newQueue;
         AutomaticOrdersQueue.Enqueue(order);
     }
-    //Combat
+    // ===================== Combat =====================
+
+    /// <summary>
+    /// How much one point of Attack or Defense is worth against the 1-100 roll. At 1, a
+    /// Tank attacking an Army won a round about 60% of the time and a Battleship against a
+    /// Patrol Boat about 64%: the stats printed on the units barely mattered and life
+    /// decided everything. At 5 those are about 79% and 90%, an Army attacking a Tank wins
+    /// about a quarter of its rounds, and equal units are still even. The situational
+    /// bonuses (veteran, matchup, terrain, structure) are NOT multiplied; they were sized
+    /// for a 100-point roll and stay worth roughly one to two stat points.
+    /// </summary>
+    public const int StatWeight = 5;
+
+    /// <summary>
+    /// The most rounds one attack runs. A fight used to continue until a unit was destroyed
+    /// unless the player retreated by hand; now it breaks off, both sides keeping their
+    /// damage and the attacker staying where it is. A result can therefore have both units
+    /// alive and neither AttackerWon nor DefenderWon set - callers must allow for that.
+    /// </summary>
+    public const int MaxRoundsPerAttack = 3;
+
+    /// <summary>The fixed numbers of one fight: what each side adds to its roll, and the special cases.</summary>
+    public readonly struct CombatTerms
+    {
+        public CombatTerms(int attackerOffset, int defenderOffset, bool ranged, bool defenderAnswers, int rangedDamage)
+        {
+            AttackerOffset = attackerOffset;
+            DefenderOffset = defenderOffset;
+            Ranged = ranged;
+            DefenderAnswers = defenderAnswers;
+            RangedDamage = rangedDamage;
+        }
+
+        /// <summary>Added to the attacker's 1-100 roll to give its score.</summary>
+        public int AttackerOffset { get; }
+        /// <summary>Added to the defender's 1-100 roll to give its score.</summary>
+        public int DefenderOffset { get; }
+        /// <summary>An artillery volley from more than one tile away: one round, always hits.</summary>
+        public bool Ranged { get; }
+        /// <summary>False when the defender neither rolls nor strikes back.</summary>
+        public bool DefenderAnswers { get; }
+        /// <summary>Life a ranged volley removes.</summary>
+        public int RangedDamage { get; }
+    }
+
+    public CombatTerms GetCombatTerms(Unit attacker, Unit defender, TilePosition attackerPosition)
+    {
+        Tile defenderTile = Map.GetTile(defender.Position);
+
+        // Chebyshev distance: adjacency is 8-directional everywhere else in the game, so a
+        // diagonal neighbor is a melee attack, not a ranged volley.
+        bool ranged = attacker is Artillery
+            && Math.Max(Math.Abs(attackerPosition.X - defender.Position.X),
+                        Math.Abs(attackerPosition.Y - defender.Position.Y)) > 1;
+
+        int attackerOffset = attacker.Attack * StatWeight
+                           + (attacker.IsVeteran ? 5 : 0)
+                           + GetAttackBonus(attacker, defender)
+                           - defender.Defense * StatWeight;
+
+        int defenderOffset = defender.Attack * StatWeight
+                           + (defender.IsVeteran ? 5 : 0)
+                           + GetTerrainDefenseBonus(defenderTile.Terrain)
+                           + (defenderTile.Structure != null ? 10 : 0)
+                           + GetAttackBonus(defender, attacker)
+                           - attacker.Defense * StatWeight;
+
+        // A ranged volley does 2, less 1 for defensive terrain and 1 for a structure, never under 1
+        int rangedDamage = 2;
+        if (GetTerrainDefenseBonus(defenderTile.Terrain) > 0) rangedDamage--;
+        if (defenderTile.Structure != null) rangedDamage--;
+        rangedDamage = Math.Max(1, rangedDamage);
+
+        return new CombatTerms(attackerOffset, defenderOffset, ranged, !ranged && !defender.IsDisruptingSupply, rangedDamage);
+    }
+
+    /// <summary>What an attack is likely to do, worked out exactly rather than by trial.</summary>
+    public sealed class CombatOdds
+    {
+        /// <summary>Chances for a single round, from the attacker's side.</summary>
+        public double RoundWin, RoundTie, RoundLoss;
+
+        /// <summary>
+        /// How the whole attack ends. These four add up to 1. "Broken off" is both units
+        /// still alive when the round limit is reached (or the target surviving a volley).
+        /// </summary>
+        public double DefenderDestroyed, AttackerDestroyed, BothDestroyed, BrokenOff;
+
+        public bool Ranged;
+        public int RangedDamage;
+    }
+
+    /// <summary>
+    /// The odds of an attack, without fighting it or changing anything. Uses the same
+    /// terms as <see cref="CalculateCombat"/> and follows the same rounds, so it is the
+    /// true distribution of that method's results.
+    /// </summary>
+    public CombatOdds EstimateCombat(Unit attacker, Unit defender, TilePosition attackerPosition)
+    {
+        CombatTerms terms = GetCombatTerms(attacker, defender, attackerPosition);
+        var odds = new CombatOdds { Ranged = terms.Ranged, RangedDamage = terms.RangedDamage };
+
+        if (terms.Ranged)
+        {
+            odds.RoundWin = 1;
+            bool kills = defender.Life - terms.RangedDamage <= 0;
+            odds.DefenderDestroyed = kills ? 1 : 0;
+            odds.BrokenOff = kills ? 0 : 1;
+            return odds;
+        }
+
+        if (!terms.DefenderAnswers)
+        {
+            odds.RoundWin = 1;
+        }
+        else
+        {
+            // Both rolls are 1-100 and independent: count the 10,000 pairs
+            int wins = 0, ties = 0;
+            int lead = terms.AttackerOffset - terms.DefenderOffset;
+            for (int a = 1; a <= 100; a++)
+                for (int d = 1; d <= 100; d++)
+                {
+                    int difference = a - d + lead;
+                    if (difference > 0) wins++;
+                    else if (difference == 0) ties++;
+                }
+            odds.RoundWin = wins / 10000.0;
+            odds.RoundTie = ties / 10000.0;
+            odds.RoundLoss = 1 - odds.RoundWin - odds.RoundTie;
+        }
+
+        // Follow every way the rounds can go, carrying the probability of each (attacker
+        // life, defender life) pair forward.
+        var alive = new Dictionary<(int attackerLife, int defenderLife), double> { [(attacker.Life, defender.Life)] = 1.0 };
+        for (int round = 0; round < MaxRoundsPerAttack && alive.Count > 0; round++)
+        {
+            var next = new Dictionary<(int, int), double>();
+            foreach (var state in alive)
+            {
+                (int attackerLife, int defenderLife) = state.Key;
+                Settle(attackerLife, defenderLife - 1, state.Value * odds.RoundWin);
+                Settle(attackerLife - 1, defenderLife, state.Value * odds.RoundLoss);
+                Settle(attackerLife - 1, defenderLife - 1, state.Value * odds.RoundTie);
+            }
+            alive = next;
+
+            void Settle(int attackerLife, int defenderLife, double chance)
+            {
+                if (chance <= 0) return;
+                if (attackerLife <= 0 && defenderLife <= 0) odds.BothDestroyed += chance;
+                else if (defenderLife <= 0) odds.DefenderDestroyed += chance;
+                else if (attackerLife <= 0) odds.AttackerDestroyed += chance;
+                else next[(attackerLife, defenderLife)] = (next.TryGetValue((attackerLife, defenderLife), out double sofar) ? sofar : 0) + chance;
+            }
+        }
+        odds.BrokenOff = alive.Values.Sum();
+        return odds;
+    }
+
+    /// <summary>
+    /// The odds of one attack on a base, city or mine: the chance it does any damage, and
+    /// the average and most it does when it does. Mirrors <see cref="AttackStructure"/>.
+    /// </summary>
+    public (double HitChance, double AverageDamage, int MostDamage) EstimateStructureAttack(Unit attacker, Structure structure)
+    {
+        int defense = (int)(structure.GetDefenseBonus() * (structure.Life / (double)structure.MaxLife));
+        int lead = attacker.Attack - defense;
+        int hits = 0, most = 0;
+        long total = 0;
+        for (int a = 1; a <= 100; a++)
+            for (int d = 1; d <= 100; d++)
+            {
+                int difference = a - d + lead;
+                if (difference <= 0) continue;
+                int damage = Math.Min(structure.Life, Math.Max(1, difference / 10));
+                hits++;
+                total += damage;
+                most = Math.Max(most, damage);
+            }
+        return (hits / 10000.0, hits == 0 ? 0 : total / (double)hits, most);
+    }
+
     public CombatResult CalculateCombat(Unit attacker, Unit defender, TilePosition attackerOriginalPosition)
     {
         var result = new CombatResult
@@ -1702,73 +1912,32 @@ public class Game
         };
 
         var random = new Random();
-        var defenderTile = Map.GetTile(defender.Position);
 
-        // Check if artillery is attacking from range
-        bool isArtilleryRangedAttack = false;
-        if (attacker is Artillery artillery)
-        {
-            // Chebyshev distance: adjacency is 8-directional everywhere else in the
-            // game, so a diagonal neighbor is a melee attack, not a ranged volley.
-            int distance = Math.Max(Math.Abs(attackerOriginalPosition.X - defender.Position.X),
-                                    Math.Abs(attackerOriginalPosition.Y - defender.Position.Y));
-            if (distance > 1)
-            {
-                isArtilleryRangedAttack = true;
-            }
-        }
+        // Every number that shapes the fight comes from GetCombatTerms, which the odds
+        // preview (EstimateCombat) uses too, so what the player is shown beforehand is
+        // computed from exactly what is rolled against here.
+        CombatTerms terms = GetCombatTerms(attacker, defender, attackerOriginalPosition);
+        bool isArtilleryRangedAttack = terms.Ranged;
 
-        // Ranged artillery always hits for this much damage, reduced by defensive terrain/structures.
-        const int artilleryBaseDamage = 2;
-
-        while (attacker.Life > 0 && defender.Life > 0)
+        while (attacker.Life > 0 && defender.Life > 0 && result.Rounds.Count < MaxRoundsPerAttack)
         {
             var round = new CombatRound();
 
-            // Calculate attacker's score
+            // Attacker's score
             int attackerRoll = random.Next(1, 101);
-            int attackerBonus = attacker.Attack;
-
-            // Veteran bonus
-            if (attacker.IsVeteran)
-                attackerBonus += 5;
-
-            // Type matchup bonuses for attacker
-            attackerBonus += GetAttackBonus(attacker, defender);
-
             round.AttackerRoll = attackerRoll;
-            round.AttackerScore = attackerRoll + attackerBonus - defender.Defense;
+            round.AttackerScore = attackerRoll + terms.AttackerOffset;
 
-            // Calculate defender's score
-            int defenderRoll = 0;
-            int defenderBonus = 0;
-
-            if (!isArtilleryRangedAttack && !defender.IsDisruptingSupply)
+            // Defender's score. Against a ranged artillery volley, or when it is a sapper
+            // disrupting a supply line, the defender does not roll or strike back.
+            if (terms.DefenderAnswers)
             {
-                defenderRoll = random.Next(1, 101);
-                defenderBonus = defender.Attack;
-
-                // Veteran bonus
-                if (defender.IsVeteran)
-                    defenderBonus += 5;
-
-                // Terrain bonus for defender
-                defenderBonus += GetTerrainDefenseBonus(defenderTile.Terrain);
-
-                // Structure defense bonus
-                if (defenderTile.Structure != null)
-                    defenderBonus += 10;
-
-                // Type matchup bonuses for defender (when counter-attacking)
-                defenderBonus += GetAttackBonus(defender, attacker);
-
+                int defenderRoll = random.Next(1, 101);
                 round.DefenderRoll = defenderRoll;
-                round.DefenderScore = defenderRoll + defenderBonus - attacker.Defense;
+                round.DefenderScore = defenderRoll + terms.DefenderOffset;
             }
             else
             {
-                // Ranged artillery always hits; the defender does not roll or
-                // counter-attack. Defensive terrain only reduces the damage dealt.
                 round.DefenderRoll = 0;
                 round.DefenderScore = 0;
             }
@@ -1778,14 +1947,7 @@ public class Game
             {
                 // Artillery always hits. Damage is reduced by defensive terrain and
                 // structures, but is never less than 1.
-                int damage = artilleryBaseDamage;
-                if (GetTerrainDefenseBonus(defenderTile.Terrain) > 0)
-                    damage--;
-                if (defenderTile.Structure != null)
-                    damage--;
-                damage = Math.Max(1, damage);
-
-                defender.Life = Math.Max(0, defender.Life - damage);
+                defender.Life = Math.Max(0, defender.Life - terms.RangedDamage);
                 round.AttackerWon = true;
                 round.Tie = false;
             }
@@ -1829,8 +1991,8 @@ public class Game
         }
 
         // Determine overall winner. A win requires the opponent to actually be
-        // destroyed — a ranged artillery volley can end with both sides alive,
-        // in which case neither flag is set.
+        // destroyed — a ranged artillery volley, or a fight that reached the round
+        // limit, can end with both sides alive, in which case neither flag is set.
         if (defender.Life <= 0 && attacker.Life > 0)
         {
             result.AttackerWon = true;
@@ -1847,6 +2009,167 @@ public class Game
         }
 
         return result;
+    }
+
+    // ===================== Cargo: transports and carriers =====================
+
+    private static readonly TilePosition Aboard = new TilePosition(-1, -1);
+
+    private static bool AreAdjacent(TilePosition a, TilePosition b) =>
+        Math.Max(Math.Abs(a.X - b.X), Math.Abs(a.Y - b.Y)) <= 1;
+
+    /// <summary>Whether a land unit can board a transport right now, and if not, why.</summary>
+    public bool CanBoard(Unit unit, Transport transport, out string reason)
+    {
+        reason = null;
+        if (!(unit is LandUnit)) reason = "Only land units can board a transport.";
+        else if (unit.OwnerId != transport.OwnerId) reason = "That transport is not yours.";
+        else if (unit.Position.X < 0 || transport.Position.X < 0) reason = "Both the unit and the transport must be on the map.";
+        else if (!AreAdjacent(unit.Position, transport.Position)) reason = "Move next to the transport to board it.";
+        else if (!transport.CanLoad()) reason = $"The transport is full ({transport.LoadedUnits.Count}/{Transport.MAX_CAPACITY}).";
+        else if (unit.MovementPoints <= 0) reason = "No movement points left to board this turn.";
+        else if (unit.IsDisruptingSupply) reason = "A sapper disrupting a supply line cannot move.";
+        else if (unit is Sapper sapper && (sapper.IsBuildingBase || sapper.IsBuildingBridge)) reason = "This sapper is building; cancel the build first.";
+        return reason == null;
+    }
+
+    /// <summary>Puts a land unit aboard. Boarding ends the unit's move for the turn.</summary>
+    public bool BoardTransport(Unit unit, Transport transport)
+    {
+        if (!CanBoard(unit, transport, out _))
+            return false;
+
+        Map.GetTile(unit.Position).Units.Remove(unit);
+        CancelAutomaticOrders(unit);
+        unit.Position = Aboard;
+        unit.MovementPoints = 0;
+        unit.CarriedBy = transport;
+        transport.LoadedUnits.Add((LandUnit)unit);
+        return true;
+    }
+
+    /// <summary>
+    /// The tiles next to a transport where one of its passengers may land: ground the unit
+    /// can stand on, with no enemy unit and no structure that is not its owner's. Tiles
+    /// with no unit on them come first.
+    /// </summary>
+    public List<TilePosition> GetUnloadTiles(Transport transport, Unit unit)
+    {
+        var tiles = new List<TilePosition>();
+        if (transport.Position.X < 0)
+            return tiles;
+
+        foreach (var (dx, dy) in EightDirections)
+        {
+            var position = new TilePosition(transport.Position.X + dx, transport.Position.Y + dy);
+            Tile tile = Map.GetTile(position);
+            if (tile == null || !tile.CanUnitEnter(unit)) continue;
+            if (tile.Units.Any(u => u.OwnerId != unit.OwnerId && !(u is Satellite))) continue;
+            if (tile.Structure != null && tile.Structure.OwnerId != unit.OwnerId) continue;
+            tiles.Add(position);
+        }
+        return tiles.OrderBy(p => Map.GetTile(p).Units.Count(u => !(u is Satellite))).ToList();
+    }
+
+    /// <summary>Lands a passenger on a tile next to the transport. It cannot move again this turn.</summary>
+    public bool UnloadFromTransport(Transport transport, LandUnit unit, TilePosition target)
+    {
+        if (!transport.LoadedUnits.Contains(unit) || !GetUnloadTiles(transport, unit).Contains(target))
+            return false;
+
+        transport.LoadedUnits.Remove(unit);
+        unit.CarriedBy = null;
+        unit.Position = target;
+        unit.MovementPoints = 0;
+
+        Tile tile = Map.GetTile(target);
+        tile.Units.Add(unit);
+        tile.OwnerId = unit.OwnerId;
+        return true;
+    }
+
+    /// <summary>
+    /// Sends a docked aircraft up from its carrier onto a free neighbouring tile, refuelled.
+    /// False if every neighbouring tile is taken.
+    /// </summary>
+    public bool LaunchFromCarrier(Carrier carrier, AirUnit aircraft)
+    {
+        if (!carrier.DockedAircraft.Contains(aircraft) || carrier.Position.X < 0)
+            return false;
+
+        TilePosition position = FindAdjacentEmptyTile(carrier.Position, aircraft);
+        if (position.X == -1)
+            return false;
+
+        carrier.DockedAircraft.Remove(aircraft);
+        aircraft.CarriedBy = null;
+        aircraft.HomeBaseId = -1;      // airborne
+        aircraft.Fuel = aircraft.MaxFuel;
+        aircraft.Position = position;
+        Map.GetTile(position).Units.Add(aircraft);
+        return true;
+    }
+
+    /// <summary>
+    /// Removes every unit whose transport or carrier has been destroyed. Combat removes a
+    /// sunk ship from the map in several places (the player's attack, the AI's, turn
+    /// processing); calling this afterwards is what keeps its passengers from living on as
+    /// units that are on no tile, can never be reached, and block their owner's elimination.
+    /// </summary>
+    public void PurgeLostCargo()
+    {
+        foreach (Player player in Players)
+        {
+            foreach (Unit unit in player.Units.ToList())
+            {
+                Unit vessel = unit.CarriedBy;
+                if (vessel == null) continue;
+                if (vessel.Life > 0 && player.Units.Contains(vessel)) continue;
+
+                unit.Life = 0;
+                unit.CarriedBy = null;
+                player.Units.Remove(unit);
+                if (vessel is Transport transport && unit is LandUnit passenger) transport.LoadedUnits.Remove(passenger);
+                if (vessel is Carrier carrier && unit is AirUnit plane) carrier.DockedAircraft.Remove(plane);
+                ProductionMessages.Enqueue($"💀 {unit.GetName()} lost with the {vessel.GetName()}.");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Numbers the land masses: tiles a land unit can walk between share a number, water
+    /// is 0. Bridges count as land. Used to tell whether somewhere can be reached on foot.
+    /// </summary>
+    public int[,] ComputeLandmasses()
+    {
+        var ids = new int[Map.Width, Map.Height];
+        int next = 0;
+        var queue = new Queue<TilePosition>();
+
+        bool Walkable(Tile tile) =>
+            tile.HasBridge || (tile.Terrain != TerrainType.Ocean && tile.Terrain != TerrainType.CoastalWater);
+
+        for (int x = 0; x < Map.Width; x++)
+            for (int y = 0; y < Map.Height; y++)
+            {
+                if (ids[x, y] != 0 || !Walkable(Map.GetTile(new TilePosition(x, y)))) continue;
+
+                ids[x, y] = ++next;
+                queue.Enqueue(new TilePosition(x, y));
+                while (queue.Count > 0)
+                {
+                    TilePosition current = queue.Dequeue();
+                    foreach (var (dx, dy) in EightDirections)
+                    {
+                        var neighbour = new TilePosition(current.X + dx, current.Y + dy);
+                        Tile tile = Map.GetTile(neighbour);
+                        if (tile == null || ids[neighbour.X, neighbour.Y] != 0 || !Walkable(tile)) continue;
+                        ids[neighbour.X, neighbour.Y] = next;
+                        queue.Enqueue(neighbour);
+                    }
+                }
+            }
+        return ids;
     }
 
     // ===================== Mining & supply lines =====================
@@ -2103,7 +2426,11 @@ public class Game
         return bonus;
     }
 
-    private int GetTerrainDefenseBonus(TerrainType terrain)
+    /// <summary>
+    /// What a defender on this terrain adds to its roll in combat. This, not
+    /// Tile.GetDefenseBonus, is the terrain bonus the fights use.
+    /// </summary>
+    public static int GetTerrainDefenseBonus(TerrainType terrain)
     {
         return terrain switch
         {

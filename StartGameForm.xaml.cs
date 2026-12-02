@@ -281,6 +281,15 @@ namespace EmpireGame
                 return;
             }
 
+            // Map seed: blank means a random map
+            int seed = 0;
+            string seedText = SeedTextBox.Text.Trim();
+            if (seedText.Length > 0 && (!int.TryParse(seedText, out seed) || seed <= 0))
+            {
+                MessageBox.Show("The map seed must be a whole number from 1 to 2147483647, or blank for a random map.", "Validation Error", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
             // Get selected AI personalities
             var aiPersonalities = GetSelectedAIPersonalities();
 
@@ -298,7 +307,8 @@ namespace EmpireGame
                 StartingOil = startingOil,
                 InitialTileSize = int.Parse(((ComboBoxItem)TileSizeCombo.SelectedItem).Tag.ToString()),
                 AnimationDelay = int.Parse(((ComboBoxItem)AnimationSpeedCombo.SelectedItem).Tag.ToString()),
-                AIPersonalities = aiPersonalities
+                AIPersonalities = aiPersonalities,
+                Seed = seed
             };
 
             DialogResult = true;

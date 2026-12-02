@@ -322,11 +322,12 @@ namespace EmpireGame
             System.Diagnostics.Debug.WriteLine($"Sprite loading complete. Icons will be scaled to fit tiles ({tileSize}x{tileSize})");
         }
 
-        /// <param name="hiddenUnit">
-        /// A unit to leave out of this render. While a unit slides between tiles it is drawn
+        /// <param name="hiddenUnits">
+        /// Units to leave out of this render. While a unit slides between tiles it is drawn
         /// by a WPF element above the map; drawing it here as well would show it twice.
         /// </param>
-        public WriteableBitmap RenderMap(Player currentPlayer, Unit selectedUnit = null, Structure selectedStructure = null, Unit hiddenUnit = null)
+        public WriteableBitmap RenderMap(Player currentPlayer, Unit selectedUnit = null, Structure selectedStructure = null,
+                                         ICollection<Unit> hiddenUnits = null)
         {
             this.selectedUnit = selectedUnit;
             this.selectedStructure = selectedStructure;
@@ -413,7 +414,7 @@ namespace EmpireGame
                                     int stackCount = 0;
                                     foreach (Unit candidate in tile.Units)
                                     {
-                                        if (ReferenceEquals(candidate, hiddenUnit)) continue;
+                                        if (hiddenUnits != null && hiddenUnits.Contains(candidate)) continue;
                                         if (candidate is Satellite) { overhead ??= candidate; continue; }
                                         if (stackCount == 0) shown = candidate;
                                         stackCount++;
@@ -437,7 +438,7 @@ namespace EmpireGame
                             }
 
                             // Highlight selected unit or structure (yellow border)
-                            if (selectedUnit != null && selectedUnit.Position.Equals(tilePos) && !ReferenceEquals(selectedUnit, hiddenUnit))
+                            if (selectedUnit != null && selectedUnit.Position.Equals(tilePos) && !(hiddenUnits != null && hiddenUnits.Contains(selectedUnit)))
                             {
                                 DrawHighlight(pBackBuffer, stride, x * tileSize, y * tileSize, Color.FromRgb(255, 255, 0));
                             }
@@ -737,6 +738,80 @@ namespace EmpireGame
             }
         }
 
+        private WriteableBitmap minimap;
+
+        /// <summary>
+        /// The whole map at two pixels a tile, as the viewer knows it: terrain in flat colour
+        /// (dimmed where explored but not in view, dark where never seen), and the units and
+        /// structures in view as dots in their owner's colour. The same bitmap is redrawn
+        /// and returned each time.
+        /// </summary>
+        public unsafe WriteableBitmap RenderMinimap(Player viewer)
+        {
+            const int scale = 2;
+            int width = game.Map.Width * scale, height = game.Map.Height * scale;
+            if (minimap == null)
+                minimap = new WriteableBitmap(width, height, 96, 96, PixelFormats.Bgr32, null);
+
+            minimap.Lock();
+            try
+            {
+                byte* buffer = (byte*)minimap.BackBuffer;
+                int stride = minimap.BackBufferStride;
+
+                for (int y = 0; y < game.Map.Height; y++)
+                    for (int x = 0; x < game.Map.Width; x++)
+                    {
+                        var position = new TilePosition(x, y);
+                        Tile tile = game.Map.GetTile(position);
+                        if (!viewer.FogOfWar.TryGetValue(position, out VisibilityLevel visibility))
+                            visibility = VisibilityLevel.Hidden;
+
+                        Color color;
+                        if (visibility == VisibilityLevel.Hidden)
+                        {
+                            color = Color.FromRgb(14, 17, 24);
+                        }
+                        else
+                        {
+                            color = GetTerrainColor(tile.Terrain);
+                            if (visibility == VisibilityLevel.Explored)
+                                color = Color.FromRgb((byte)(color.R / 2), (byte)(color.G / 2), (byte)(color.B / 2));
+                            else if (tile.Structure != null)
+                                color = GetPlayerColor(tile.Structure.OwnerId);
+                            else
+                            {
+                                foreach (Unit unit in tile.Units)
+                                {
+                                    if (unit is Satellite) continue;
+                                    // A disguised spy shows in the viewer's own colour, as it does on the map
+                                    color = GetPlayerColor(unit.OwnerId);
+                                    break;
+                                }
+                            }
+                        }
+
+                        for (int py = 0; py < scale; py++)
+                        {
+                            byte* pixel = buffer + (y * scale + py) * stride + x * scale * 4;
+                            for (int px = 0; px < scale; px++, pixel += 4)
+                            {
+                                pixel[0] = color.B;
+                                pixel[1] = color.G;
+                                pixel[2] = color.R;
+                                pixel[3] = 255;
+                            }
+                        }
+                    }
+            }
+            finally
+            {
+                minimap.AddDirtyRect(new Int32Rect(0, 0, width, height));
+                minimap.Unlock();
+            }
+            return minimap;
+        }
+
         /// <summary>
         /// The picture this renderer draws for a unit, already scaled for the current tile
         /// size, so a WPF element can show exactly what the map shows (used to slide a unit
@@ -777,6 +852,19 @@ namespace EmpireGame
 
         /// <summary>Diameter of the owner ring drawn behind a unit, in pixels.</summary>
         public int OwnerRingDiameter => 2 * (int)((tileSize / 2.0 - 1) * 0.95);
+
+        /// <summary>The flat colour that stands for a terrain (minimap, swatches).</summary>
+        public static Color TerrainColor(TerrainType terrain) => terrain switch
+        {
+            TerrainType.Ocean => OceanColor,
+            TerrainType.CoastalWater => CoastalWaterColor,
+            TerrainType.Land => LandColor,
+            TerrainType.Plains => PlainsColor,
+            TerrainType.Forest => ForestColor,
+            TerrainType.Hills => HillsColor,
+            TerrainType.Mountain => MountainColor,
+            _ => LandColor
+        };
 
         public static Color PlayerColor(int playerId) =>
             playerId < 0 || playerId >= PlayerColors.Length ? Colors.Gray : PlayerColors[playerId];
@@ -1257,6 +1345,21 @@ namespace EmpireGame
 
             if (unit is Satellite)
                 return; // nothing else applies in orbit
+
+            // What the viewer's own transport or carrier has aboard: one small amber pip per
+            // unit, down the left edge. An opponent's load is not shown.
+            if (own)
+            {
+                int aboard = unit is Transport transport ? transport.LoadedUnits.Count
+                           : unit is Carrier carrier ? carrier.DockedAircraft.Count : 0;
+                float size = Math.Max(2f, MathF.Round(ts / 10f));
+                for (int i = 0; i < aboard; i++)
+                {
+                    float py = oy + ts - 3f - (i + 1) * (size + 1f);
+                    FillRectBlend(pBackBuffer, stride, ox + 1, py - 1, size + 2, size + 2, Color.FromRgb(10, 10, 10), 0.9f);
+                    FillRectBlend(pBackBuffer, stride, ox + 2, py, size, size, Color.FromRgb(255, 190, 60), 1f);
+                }
+            }
 
             // Life bar when damaged. On a structure tile it sits at the top, because the
             // structure's own damage bar uses the bottom.

@@ -43,13 +43,33 @@ namespace EmpireGame
 
         public void SetPlaystyle(AIPlaystyle newPlaystyle) => playstyle = newPlaystyle;
 
+        /// <summary>
+        /// Every tile-to-tile move made during the last ExecuteAITurn, in order. The AI's
+        /// turn runs all at once with nothing drawn; the window replays these afterwards so
+        /// the player can see what moved (it shows only the steps the player could see).
+        /// A unit leaving storage is recorded as moving out of its structure's tile, and one
+        /// boarding a transport as moving onto the transport's tile.
+        /// </summary>
+        public List<(Unit Unit, TilePosition From, TilePosition To)> MovesThisTurn { get; } =
+            new List<(Unit, TilePosition, TilePosition)>();
+
+        private void RecordMove(Unit unit, TilePosition from, TilePosition to)
+        {
+            if (from.X >= 0 && to.X >= 0 && !from.Equals(to))
+                MovesThisTurn.Add((unit, from, to));
+        }
+
         public void ExecuteAITurn(Player aiPlayer, Action<string, MessageType> onMessage = null)
         {
             messageCallback = onMessage;
+            MovesThisTurn.Clear();
             if (aiPlayer.Personality != null) playstyle = aiPlayer.Personality.Playstyle;
 
+            SurveyLandmasses(aiPlayer);
             HandleProduction(aiPlayer);
             HandleMining(aiPlayer);
+            DeployStoredUnits(aiPlayer);      // so a new transport is in the water before ferrying
+            HandleFerrying(aiPlayer);
             HandleUnits(aiPlayer);
             HandleSappers(aiPlayer);          // base/bridge construction has priority…
             HandleSapperDisruption(aiPlayer); // …idle sappers then go after enemy supply lines
@@ -119,6 +139,7 @@ namespace EmpireGame
                     if (pos == null) break;
                     barracks.Remove(m);
                     m.Position = pos.Value;
+                    RecordMove(m, s.Position, pos.Value);
                     game.Map.GetTile(pos.Value).Units.Add(m);
                 }
             }
@@ -271,6 +292,11 @@ namespace EmpireGame
             if (spies == 0 && CanAfford(typeof(Spy)))
                 return new UnitProductionOrder(typeof(Spy), "Spy");
 
+            // Every enemy is across water: without a transport nothing this AI builds can
+            // ever reach one, whatever its personality.
+            if (canProduceNaval && enemiesOnlyOverseas && transports == 0 && CanAfford(typeof(Transport)))
+                return new UnitProductionOrder(typeof(Transport), "Transport");
+
             switch (playstyle)
             {
                 // ── Aggressive: heavy offensive, scales hard with empire ──────────
@@ -384,6 +410,7 @@ namespace EmpireGame
                 if (unit.Position.X < 0 || unit.Position.Y < 0) continue;
                 if (unit.MovementPoints <= 0) continue;
                 if (unit is Miner || unit is Sapper) continue; // handled by HandleMining / HandleSappers
+                if (ferryBusy.Contains(unit)) continue;         // already given its orders by HandleFerrying
 
                 if (unit is AirUnit air)   { HandleAirUnit(air, aiPlayer, weights);       continue; }
                 if (unit is SeaUnit sea)   { HandleNavalUnit(sea, aiPlayer, weights);      continue; }
@@ -428,6 +455,7 @@ namespace EmpireGame
 
                     unit.Position = pos;
                     game.Map.GetTile(pos).Units.Add(unit);
+                    RecordMove(unit, s.Position, pos);
                 }
 
                 // Aircraft and ships are stored in their own lists, and nothing used to
@@ -443,6 +471,7 @@ namespace EmpireGame
                     plane.HomeBaseId = -1;       // airborne: burns fuel from here on
                     plane.Fuel = plane.MaxFuel;
                     plane.Position = pos;
+                    RecordMove(plane, s.Position, pos);
                     game.Map.GetTile(pos).Units.Add(plane);
                 }
 
@@ -456,6 +485,7 @@ namespace EmpireGame
 
                         navalBase.Shipyard.Remove(ship);
                         ship.Position = pos;
+                        RecordMove(ship, s.Position, pos);
                         game.Map.GetTile(pos).Units.Add(ship);
                     }
                 }
@@ -704,6 +734,203 @@ namespace EmpireGame
             var coastal = FindNearestCoastalEnemyStructure(transport, aiPlayer);
             if (coastal.HasValue) { MoveToward(transport, coastal.Value, aiPlayer); return; }
             Patrol(transport);
+        }
+
+        // ═══════════════════════════════════════════════════════════════════════════
+        //  FERRYING — carrying troops across water
+        // ═══════════════════════════════════════════════════════════════════════════
+        // A transport's turn is one of: put its passengers ashore, sail for an enemy shore,
+        // take aboard the troops beside it, or wait while troops walk to it. "Idle" troops
+        // are the ones standing on land from which no enemy base or city can be reached on
+        // foot; those are the only ones it carries.
+
+        private int[,] landmass = new int[0, 0];
+        private readonly HashSet<int> targetLandmasses = new HashSet<int>();   // hold an enemy base or city
+        private bool enemiesOnlyOverseas;
+        private readonly HashSet<Unit> ferryBusy = new HashSet<Unit>();
+
+        private const int DepartWithAtLeast = 3;
+        private const int MusterRadius = 10;
+
+        private int LandmassAt(TilePosition position) =>
+            game.Map.IsValidPosition(position) ? landmass[position.X, position.Y] : 0;
+
+        private void SurveyLandmasses(Player aiPlayer)
+        {
+            ferryBusy.Clear();
+            targetLandmasses.Clear();
+            landmass = game.ComputeLandmasses();   // each turn: a new bridge joins land masses
+
+            var home = new HashSet<int>();
+            foreach (Player player in game.Players)
+                foreach (Structure structure in player.Structures)
+                {
+                    if (!(structure is Base || structure is City)) continue;
+                    int id = LandmassAt(structure.Position);
+                    if (id == 0) continue;
+                    if (player.PlayerId == aiPlayer.PlayerId) home.Add(id);
+                    else if (!player.HasBeenEliminated) targetLandmasses.Add(id);
+                }
+
+            enemiesOnlyOverseas = targetLandmasses.Count > 0 && !home.Overlaps(targetLandmasses);
+        }
+
+        private bool IsIdleTroop(Unit unit) =>
+            (unit is Army || unit is Tank || unit is Artillery || unit is AntiAircraft)
+            && unit.Position.X >= 0
+            && !ferryBusy.Contains(unit)
+            && !targetLandmasses.Contains(LandmassAt(unit.Position));
+
+        private static int Distance(TilePosition a, TilePosition b) =>
+            Math.Max(Math.Abs(a.X - b.X), Math.Abs(a.Y - b.Y));
+
+        private void HandleFerrying(Player aiPlayer)
+        {
+            if (targetLandmasses.Count == 0)
+                return;
+
+            foreach (Transport transport in aiPlayer.Units.OfType<Transport>().Where(t => t.Position.X >= 0).ToList())
+            {
+                ferryBusy.Add(transport);   // its move this turn is decided here, not by HandleNavalUnit
+
+                // 1. Anyone who can go ashore on enemy land does.
+                if (transport.LoadedUnits.Count > 0 && LandPassengers(transport, aiPlayer))
+                    continue;
+
+                // 2. Take aboard idle troops standing beside the transport.
+                foreach (Unit troop in aiPlayer.Units.Where(IsIdleTroop).ToList())
+                {
+                    if (!transport.CanLoad()) break;
+                    if (Distance(troop.Position, transport.Position) > 1) continue;
+                    TilePosition quayside = troop.Position;
+                    if (game.BoardTransport(troop, transport))
+                    {
+                        ferryBusy.Add(troop);
+                        RecordMove(troop, quayside, transport.Position);
+                    }
+                }
+
+                // 3. Sail once there is a worthwhile load, or nobody else is coming.
+                List<Unit> coming = aiPlayer.Units
+                    .Where(u => IsIdleTroop(u) && Distance(u.Position, transport.Position) <= MusterRadius)
+                    .ToList();
+                bool full = !transport.CanLoad();
+                if (full || transport.LoadedUnits.Count >= DepartWithAtLeast || (transport.LoadedUnits.Count > 0 && coming.Count == 0))
+                {
+                    SailForEnemyShore(transport, aiPlayer);
+                    continue;
+                }
+
+                // 4. Otherwise wait, and call the nearby idle troops to the water's edge.
+                foreach (Unit troop in coming)
+                {
+                    if (troop.MovementPoints <= 0) continue;
+                    TilePosition? quay = QuayFor(troop, transport);
+                    if (quay == null) continue;
+                    ferryBusy.Add(troop);
+                    if (!troop.Position.Equals(quay.Value))
+                        MoveToward(troop, quay.Value, aiPlayer);
+                }
+
+                // 5. Nothing aboard and nobody near: go to where the idle troops are.
+                if (transport.LoadedUnits.Count == 0 && coming.Count == 0)
+                    SailToPickUp(transport, aiPlayer);
+            }
+        }
+
+        // Puts passengers ashore on any neighbouring tile of a land mass that holds an enemy
+        // base or city. True if at least one landed.
+        private bool LandPassengers(Transport transport, Player aiPlayer)
+        {
+            int landed = 0;
+            foreach (LandUnit passenger in transport.LoadedUnits.ToList())
+            {
+                TilePosition? shore = game.GetUnloadTiles(transport, passenger)
+                    .Cast<TilePosition?>()
+                    .FirstOrDefault(p => targetLandmasses.Contains(LandmassAt(p.Value)));
+                if (shore != null && game.UnloadFromTransport(transport, passenger, shore.Value))
+                {
+                    RecordMove(passenger, transport.Position, shore.Value);
+                    ferryBusy.Add(passenger);
+                    landed++;
+                }
+            }
+
+            if (landed > 0)
+                messageCallback?.Invoke($"⚓ {aiPlayer.Name} landed {landed} unit(s) from a transport.", MessageType.Warning);
+            return landed > 0;
+        }
+
+        // A land tile beside the transport that this troop can walk to.
+        private TilePosition? QuayFor(Unit troop, Transport transport)
+        {
+            int id = LandmassAt(troop.Position);
+            TilePosition? best = null;
+            int bestDistance = int.MaxValue;
+            for (int dx = -1; dx <= 1; dx++)
+                for (int dy = -1; dy <= 1; dy++)
+                {
+                    var position = new TilePosition(transport.Position.X + dx, transport.Position.Y + dy);
+                    if (id == 0 || LandmassAt(position) != id) continue;
+                    int distance = Distance(position, troop.Position);
+                    if (distance < bestDistance) { bestDistance = distance; best = position; }
+                }
+            return best;
+        }
+
+        // Water tiles the transport can occupy that touch a land tile accepted by the test,
+        // nearest first.
+        private List<TilePosition> ShoreWater(Transport transport, Func<TilePosition, bool> landWanted)
+        {
+            var result = new List<TilePosition>();
+            for (int x = 0; x < game.Map.Width; x++)
+                for (int y = 0; y < game.Map.Height; y++)
+                {
+                    var position = new TilePosition(x, y);
+                    Tile tile = game.Map.GetTile(position);
+                    if (!tile.CanUnitEnter(transport) || tile.Units.Any(u => !(u is Satellite) && !ReferenceEquals(u, transport))) continue;
+
+                    bool touches = false;
+                    for (int dx = -1; dx <= 1 && !touches; dx++)
+                        for (int dy = -1; dy <= 1 && !touches; dy++)
+                        {
+                            var neighbour = new TilePosition(x + dx, y + dy);
+                            if ((dx != 0 || dy != 0) && LandmassAt(neighbour) != 0 && landWanted(neighbour))
+                                touches = true;
+                        }
+                    if (touches) result.Add(position);
+                }
+            return result.OrderBy(p => Distance(p, transport.Position)).ToList();
+        }
+
+        // Tries the nearest few shore tiles and takes the first the transport can reach.
+        private void SailTo(Transport transport, List<TilePosition> shoreTiles, Player aiPlayer)
+        {
+            foreach (TilePosition shore in shoreTiles.Take(6))
+            {
+                if (shore.Equals(transport.Position)) return;   // already there
+                if (game.Map.FindPath(transport.Position, shore, transport).Count > 1)
+                {
+                    MoveToward(transport, shore, aiPlayer);
+                    return;
+                }
+            }
+        }
+
+        private void SailForEnemyShore(Transport transport, Player aiPlayer) =>
+            SailTo(transport, ShoreWater(transport, land => targetLandmasses.Contains(LandmassAt(land))), aiPlayer);
+
+        private void SailToPickUp(Transport transport, Player aiPlayer)
+        {
+            var idle = new HashSet<int>(aiPlayer.Units.Where(IsIdleTroop).Select(u => LandmassAt(u.Position)));
+            idle.Remove(0);
+            if (idle.Count == 0) return;   // nobody to carry: stay put
+
+            List<Unit> troops = aiPlayer.Units.Where(IsIdleTroop).ToList();
+            List<TilePosition> shore = ShoreWater(transport, land => idle.Contains(LandmassAt(land)))
+                .OrderBy(p => troops.Min(t => Distance(t.Position, p)))
+                .ToList();
+            SailTo(transport, shore, aiPlayer);
         }
 
         // ─── Spy ──────────────────────────────────────────────────────────────────
@@ -1283,6 +1510,7 @@ namespace EmpireGame
                 {
                     // Advance into the defender's tile
                     oldTile.Units.Remove(attacker);
+                    RecordMove(attacker, attacker.Position, defender.Position);
                     attacker.Position = defender.Position;
                     defenderTile.Units.Add(attacker);
                     defenderTile.OwnerId = attacker.OwnerId;
@@ -1333,7 +1561,17 @@ namespace EmpireGame
                 messageCallback?.Invoke($"⚔️ {attackerOwnerName}'s {attackerUnitName} and {defenderOwnerName}'s {defenderUnitName} destroyed each other!", MessageType.Combat);
             }
 
+            else if (defenderOwner != null && !defenderOwner.IsAI)
+            {
+                // Both still standing (round limit, or an artillery volley). The player
+                // sees the replay; the log should not be silent about it.
+                messageCallback?.Invoke($"⚔️ {attackerOwnerName}'s {attackerUnitName} attacked your {defenderUnitName}: {defender.Life}/{defender.MaxLife} life left.", MessageType.Combat);
+            }
+
             if (attacker.Life > 0) attacker.MovementPoints = 0;
+
+            // A ship sunk here takes whatever it was carrying with it
+            game.PurgeLostCargo();
         }
 
         // An AI attack on a human player's structure used to be a line in the message log and
@@ -1394,6 +1632,7 @@ namespace EmpireGame
 
                 var oldTile = game.Map.GetTile(unit.Position);
                 oldTile.Units.Remove(unit);
+                RecordMove(unit, unit.Position, path[step]);
                 unit.Position = path[step];
                 nextTile.Units.Add(unit);
                 nextTile.OwnerId = unit.OwnerId;
@@ -1492,6 +1731,7 @@ namespace EmpireGame
             if (tile.CanUnitEnter(unit) && !tile.Units.Any(u => !(u is Satellite)) && tile.MovementCost <= unit.MovementPoints)
             {
                 game.Map.GetTile(unit.Position).Units.Remove(unit);
+                RecordMove(unit, unit.Position, target);
                 unit.Position = target;
                 unit.MovementPoints -= tile.MovementCost;
                 tile.Units.Add(unit);

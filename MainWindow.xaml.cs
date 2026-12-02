@@ -67,6 +67,7 @@ namespace EmpireGame
             // Section headers and buttons written with an emoji in the XAML get the
             // matching vector icon instead (see Glyphs).
             Glyphs.ApplyToTree(this);
+            ApplyShortcutTooltips();
 
             if (previewSettings != null)
             {
@@ -114,6 +115,10 @@ namespace EmpireGame
             int playerCount = gameSettings.NumberOfOpponents + 1; // +1 for human player
             TILE_SIZE = gameSettings.InitialTileSize;
 
+            // No seed asked for: choose one, and keep it, so this map can be had again
+            if (gameSettings.Seed <= 0)
+                gameSettings.Seed = Random.Shared.Next(1, int.MaxValue);
+
             game = new Game(mapSize, mapSize, playerCount,
                 gameSettings.StartingGold,
                 gameSettings.StartingSteel,
@@ -152,6 +157,9 @@ namespace EmpireGame
             _effectsLayer?.Children.Clear(); // nothing left playing from a previous game
             _slidingUnit = null;
             _slidingVisual = null;
+            _hiddenUnits.Clear();
+            _oddsPopup = null;
+            _oddsTile = new TilePosition(-1, -1);
 
             aiController = new AIController(game);
 
@@ -175,6 +183,7 @@ namespace EmpireGame
 
             messageLog.AddMessage($"Welcome, {gameSettings.CommanderName}!", MessageType.Success);
             messageLog.AddMessage($"Empire Game initialized on {gameSettings.MapType} map.", MessageType.Success);
+            messageLog.AddMessage($"Map seed: {gameSettings.Seed}", MessageType.Info);
             messageLog.AddMessage($"Starting resources: 💰{gameSettings.StartingGold} ⚙️{gameSettings.StartingSteel} 🛢️{gameSettings.StartingOil}", MessageType.Info);
 
             // Debug messages...
@@ -384,7 +393,9 @@ namespace EmpireGame
         // Remove or comment out SetupTestScenario - we don't need it anymore
         private void GenerateMap()
         {
-            Random rand = new Random();
+            // Everything that shapes the map draws from this one generator, in a fixed order,
+            // so the seed alone reproduces the map.
+            Random rand = new Random(gameSettings.Seed);
 
             // Step 1: Initialize everything as ocean
             for (int x = 0; x < game.Map.Width; x++)
@@ -1411,7 +1422,7 @@ namespace EmpireGame
             // ALWAYS render from human player's perspective (Player 0)
             Player humanPlayer = game.Players[0];
 
-            WriteableBitmap bitmap = mapRenderer.RenderMap(humanPlayer, selectedUnit, selectedStructure, _slidingUnit);
+            WriteableBitmap bitmap = mapRenderer.RenderMap(humanPlayer, selectedUnit, selectedStructure, _hiddenUnits.Count > 0 ? _hiddenUnits : null);
 
             EnsureMapLayers();
 
@@ -1429,6 +1440,164 @@ namespace EmpireGame
             _overlayLayer.Children.Clear();
             RenderMineOverlays(humanPlayer);
             RenderWaypointOverlay();
+            UpdateMinimap(humanPlayer);
+        }
+
+        // ───────── minimap ─────────
+
+        private bool showMinimap = true;
+        private bool _draggingMinimap;
+
+        private void UpdateMinimap(Player humanPlayer)
+        {
+            if (!showMinimap)
+                return;
+
+            // Longest side 180 px, the other in proportion
+            double longest = Math.Max(game.Map.Width, game.Map.Height);
+            MinimapHost.Width = 180.0 * game.Map.Width / longest;
+            MinimapHost.Height = 180.0 * game.Map.Height / longest;
+
+            MinimapImage.Source = mapRenderer.RenderMinimap(humanPlayer);
+            UpdateMinimapViewport();
+        }
+
+        // The white box: the part of the map that is on screen
+        private void UpdateMinimapViewport()
+        {
+            if (MapCanvas.Width <= 0 || MapCanvas.Height <= 0 || double.IsNaN(MapCanvas.Width))
+                return;
+
+            double scaleX = MinimapHost.Width / MapCanvas.Width, scaleY = MinimapHost.Height / MapCanvas.Height;
+            Canvas.SetLeft(MinimapViewport, MapScrollViewer.HorizontalOffset * scaleX);
+            Canvas.SetTop(MinimapViewport, MapScrollViewer.VerticalOffset * scaleY);
+            MinimapViewport.Width = Math.Min(MinimapHost.Width, MapScrollViewer.ViewportWidth * scaleX);
+            MinimapViewport.Height = Math.Min(MinimapHost.Height, MapScrollViewer.ViewportHeight * scaleY);
+        }
+
+        private void MapScrollViewer_ScrollChanged(object sender, ScrollChangedEventArgs e)
+        {
+            if (game != null)
+                UpdateMinimapViewport();
+        }
+
+        private void ToggleMinimapButton_Click(object sender, RoutedEventArgs e)
+        {
+            showMinimap = !showMinimap;
+            MinimapPanel.Visibility = showMinimap ? Visibility.Visible : Visibility.Collapsed;
+            if (showMinimap)
+                UpdateMinimap(game.Players[0]);
+        }
+
+        // Centre the view on the point of the minimap under the mouse
+        private void GoToMinimapPoint(Point point)
+        {
+            double x = point.X / MinimapHost.Width * MapCanvas.Width;
+            double y = point.Y / MinimapHost.Height * MapCanvas.Height;
+            MapScrollViewer.ScrollToHorizontalOffset(Math.Max(0, x - MapScrollViewer.ViewportWidth / 2));
+            MapScrollViewer.ScrollToVerticalOffset(Math.Max(0, y - MapScrollViewer.ViewportHeight / 2));
+        }
+
+        private void Minimap_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            _draggingMinimap = true;
+            MinimapHost.CaptureMouse();
+            GoToMinimapPoint(e.GetPosition(MinimapHost));
+            e.Handled = true;
+        }
+
+        private void Minimap_MouseMove(object sender, MouseEventArgs e)
+        {
+            if (_draggingMinimap)
+                GoToMinimapPoint(e.GetPosition(MinimapHost));
+        }
+
+        private void Minimap_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        {
+            _draggingMinimap = false;
+            MinimapHost.ReleaseMouseCapture();
+        }
+
+        // ───────── zooming and panning ─────────
+
+        /// <summary>
+        /// Changes the tile size and keeps the map point under <paramref name="anchor"/> (a
+        /// point in the viewport; its centre when null) exactly where it was. Zooming used
+        /// to leave the scroll position alone, which threw the view somewhere else.
+        /// </summary>
+        private void SetZoom(int tileSize, Point? anchor = null)
+        {
+            tileSize = Math.Max(MIN_TILE_SIZE, Math.Min(MAX_TILE_SIZE, tileSize));
+            if (tileSize == TILE_SIZE)
+                return;
+
+            // Elements above the map are placed in pixels of the old size; do not zoom
+            // while something is sliding or being replayed.
+            if (_unitMoveAnimating || _autoOrdersRunning || _aiReplayRunning)
+                return;
+
+            Point at = anchor ?? new Point(MapScrollViewer.ViewportWidth / 2, MapScrollViewer.ViewportHeight / 2);
+            double tileX = (MapScrollViewer.HorizontalOffset + at.X) / TILE_SIZE;
+            double tileY = (MapScrollViewer.VerticalOffset + at.Y) / TILE_SIZE;
+
+            HideAttackOdds();
+            ClearReticle();
+            TILE_SIZE = tileSize;
+            RecreateMapRenderer();
+            RenderMap();
+
+            MapScrollViewer.UpdateLayout();   // the canvas has its new size; offsets can now reach it
+            MapScrollViewer.ScrollToHorizontalOffset(Math.Max(0, tileX * TILE_SIZE - at.X));
+            MapScrollViewer.ScrollToVerticalOffset(Math.Max(0, tileY * TILE_SIZE - at.Y));
+            UpdateZoomDisplay();
+        }
+
+        private void MapScrollViewer_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+        {
+            SetZoom(TILE_SIZE + (e.Delta > 0 ? 8 : -8), e.GetPosition(MapScrollViewer));
+            e.Handled = true;   // the wheel zooms; it no longer scrolls the map vertically
+        }
+
+        private bool _panning;
+        private Point _panStart;
+        private double _panStartX, _panStartY;
+
+        private void MapScrollViewer_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ChangedButton != MouseButton.Middle)
+                return;
+            _panning = true;
+            _panStart = e.GetPosition(MapScrollViewer);
+            _panStartX = MapScrollViewer.HorizontalOffset;
+            _panStartY = MapScrollViewer.VerticalOffset;
+            MapScrollViewer.CaptureMouse();
+            MapScrollViewer.Cursor = Cursors.ScrollAll;
+            e.Handled = true;
+        }
+
+        private void MapScrollViewer_PreviewMouseMove(object sender, MouseEventArgs e)
+        {
+            if (!_panning)
+                return;
+            Point now = e.GetPosition(MapScrollViewer);
+            MapScrollViewer.ScrollToHorizontalOffset(_panStartX - (now.X - _panStart.X));
+            MapScrollViewer.ScrollToVerticalOffset(_panStartY - (now.Y - _panStart.Y));
+        }
+
+        private void MapScrollViewer_PreviewMouseUp(object sender, MouseButtonEventArgs e)
+        {
+            if (!_panning || e.ChangedButton != MouseButton.Middle)
+                return;
+            _panning = false;
+            MapScrollViewer.ReleaseMouseCapture();
+            MapScrollViewer.Cursor = null;
+            e.Handled = true;
+        }
+
+        private void ScrollMapByTiles(int dx, int dy)
+        {
+            MapScrollViewer.ScrollToHorizontalOffset(MapScrollViewer.HorizontalOffset + dx * TILE_SIZE);
+            MapScrollViewer.ScrollToVerticalOffset(MapScrollViewer.VerticalOffset + dy * TILE_SIZE);
         }
 
         // The tile grid is shown by default; toggled by ToggleGridButton.
@@ -1560,6 +1729,7 @@ namespace EmpireGame
 
         private void MapCanvas_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
+            HideAttackOdds();
             if (game.HasSurrendered || !IsHumanInputAllowed())
                 return;
 
@@ -1794,6 +1964,7 @@ namespace EmpireGame
 
         private void MapCanvas_MouseRightButtonDown(object sender, MouseButtonEventArgs e)
         {
+            HideAttackOdds();
             if (game.HasSurrendered || !IsHumanInputAllowed())
                 return;
 
@@ -1842,8 +2013,305 @@ namespace EmpireGame
             MoveUnit(selectedUnit, tilePos);
         }
 
+        // ───────── attack odds on hover ─────────
+        // With one of your units selected, pointing at something it could attack shows what
+        // the attack is likely to do, before you commit to it. The figures come from
+        // Game.EstimateCombat, which works from the same numbers the fight itself uses.
+
+        private FrameworkElement _oddsPopup;
+        private TilePosition _oddsTile = new TilePosition(-1, -1);
+
+        private void HideAttackOdds()
+        {
+            if (_oddsPopup != null)
+            {
+                EffectsLayer.Children.Remove(_oddsPopup);
+                _oddsPopup = null;
+            }
+            _oddsTile = new TilePosition(-1, -1);
+        }
+
+        private void MapCanvas_MouseLeave(object sender, MouseEventArgs e)
+        {
+            HideAttackOdds();
+            HideTileHint();
+        }
+
+        // --------- what is under the pointer ---------
+        // A strip at the bottom-left of the map, filled in as the pointer moves: terrain,
+        // what it costs the selected unit to enter, the defender's bonus, the resource, the
+        // owner, and any structure and units - limited to what the player can see. Finding
+        // any of this used to take a click, which also dropped the current selection.
+
+        private TilePosition _hintTile = new TilePosition(-1, -1);
+
+        private void HideTileHint()
+        {
+            TileHintPanel.Visibility = Visibility.Collapsed;
+            _hintTile = new TilePosition(-1, -1);
+        }
+
+        private void AddHint(string text, System.Windows.Media.Brush foreground = null, System.Windows.Media.Color? swatch = null, bool bold = false)
+        {
+            if (TileHintContent.Children.Count > 0)
+                TileHintContent.Children.Add(new TextBlock
+                {
+                    Text = "\u00b7",
+                    Margin = new Thickness(8, 0, 8, 0),
+                    Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush"),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+
+            if (swatch.HasValue)
+                TileHintContent.Children.Add(new Border
+                {
+                    Width = 10,
+                    Height = 10,
+                    CornerRadius = new CornerRadius(2),
+                    Margin = new Thickness(0, 0, 6, 0),
+                    Background = new SolidColorBrush(swatch.Value),
+                    BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(120, 255, 255, 255)),
+                    BorderThickness = new Thickness(1),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+
+            TileHintContent.Children.Add(new TextBlock
+            {
+                Text = text,
+                FontSize = 12,
+                FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
+                Foreground = foreground ?? System.Windows.Media.Brushes.White,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+
+        private string OwnerName(int playerId) =>
+            game.Players.FirstOrDefault(p => p.PlayerId == playerId)?.Name ?? "Nobody";
+
+        private void UpdateTileHint(TilePosition position)
+        {
+            if (position.Equals(_hintTile))
+                return;
+            _hintTile = position;
+
+            Player human = game.Players[0];
+            Tile tile = game.Map.GetTile(position);
+            var muted = (System.Windows.Media.Brush)FindResource("TextMutedBrush");
+            TileHintContent.Children.Clear();
+            TileHintPanel.Visibility = Visibility.Visible;
+
+            if (!human.FogOfWar.TryGetValue(position, out VisibilityLevel visibility) || visibility == VisibilityLevel.Hidden)
+            {
+                AddHint($"Unexplored ({position.X},{position.Y})", muted);
+                return;
+            }
+
+            AddHint($"{GetTerrainDisplayName(tile.Terrain)} ({position.X},{position.Y})", null, MapRenderer.TerrainColor(tile.Terrain), bold: true);
+
+            // Cost to enter, for the selected unit if there is one, otherwise for a land unit
+            bool forSelected = selectedUnit != null && selectedUnit.OwnerId == human.PlayerId && selectedUnit.Position.X >= 0;
+            Unit mover = forSelected ? selectedUnit : new Army();
+            string who = forSelected ? selectedUnit.GetName() : "Land units";
+            double cost = tile.GetMovementCost(mover);
+            if (!tile.CanUnitEnter(mover) || cost == double.MaxValue)
+                AddHint($"{who}: cannot enter", new SolidColorBrush(System.Windows.Media.Color.FromRgb(255, 130, 120)));
+            else
+                AddHint($"{who}: {cost:0.#} to enter");
+
+            int defence = Game.GetTerrainDefenseBonus(tile.Terrain);
+            if (defence > 0)
+                AddHint($"Defender +{defence}", System.Windows.Media.Brushes.LightBlue);
+
+            if (tile.HasBridge)
+                AddHint("Bridge", System.Windows.Media.Brushes.SandyBrown);
+
+            if (tile.Resource != ResourceType.None && (tile.Resource != ResourceType.Uranium || human.HasHighTechnology))
+                AddHint(ResourceRegistry.Get(tile.Resource).DisplayName, System.Windows.Media.Brushes.Gold);
+
+            if (visibility != VisibilityLevel.Visible)
+            {
+                AddHint("not in view", muted);
+                return;
+            }
+
+            if (tile.Structure != null)
+            {
+                Structure s = tile.Structure;
+                AddHint($"{s.GetName()}  {s.Life}/{s.MaxLife}  ({OwnerName(s.OwnerId)})", null, MapRenderer.PlayerColor(s.OwnerId));
+            }
+            else if (tile.OwnerId >= 0)
+            {
+                AddHint($"{OwnerName(tile.OwnerId)}'s ground", null, MapRenderer.PlayerColor(tile.OwnerId));
+            }
+
+            List<Unit> units = tile.Units.Where(u => !(u is Satellite)).ToList();
+            if (units.Count > 0)
+            {
+                Unit top = units[0];
+                // An enemy spy still in disguise reads as the Army it appears to be
+                string name = top is Spy spy && !spy.IsRevealed && top.OwnerId != human.PlayerId ? "Army" : top.GetName();
+                string more = units.Count > 1 ? $"  +{units.Count - 1} more" : "";
+                AddHint($"{name}{(top.IsVeteran ? " (veteran)" : "")}  {top.Life}/{top.MaxLife}  ({OwnerName(top.OwnerId)}){more}",
+                    null, MapRenderer.PlayerColor(top.OwnerId));
+            }
+
+            if (tile.Units.Any(u => u is Satellite))
+                AddHint("satellite overhead", muted);
+        }
+
+        // --------- log: go to the place a message names ---------
+
+        private void MessageRow_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.DataContext is GameMessage message
+                && message.Location is TilePosition place && game.Map.IsValidPosition(place))
+            {
+                CenterOnPosition(place);
+                FlashTile(place);
+            }
+        }
+
+        private void UpdateAttackOdds(TilePosition tile)
+        {
+            if (tile.Equals(_oddsTile))
+                return;
+            HideAttackOdds();
+            _oddsTile = tile;
+
+            Unit unit = selectedUnit;
+            if (unit == null || game.HasSurrendered || !IsHumanInputAllowed() || isSelectingBomberTarget) return;
+            if (unit.OwnerId != game.CurrentPlayer.PlayerId || unit.Position.X < 0 || unit.Attack <= 0) return;
+            if (!IsVisibleToHuman(tile)) return;
+
+            Tile target = game.Map.GetTile(tile);
+            int reach = Math.Max(Math.Abs(unit.Position.X - tile.X), Math.Abs(unit.Position.Y - tile.Y));
+            if (reach == 0) return;
+
+            // The same order of precedence MoveUnit applies when the tile is right-clicked
+            Unit enemyUnit = target.Units.FirstOrDefault(u => u.OwnerId != unit.OwnerId && !(u is Satellite));
+            bool enemyMine = target.Structure is Mine && target.Structure.OwnerId != unit.OwnerId && !(unit is Miner);
+            bool enemyStronghold = (target.Structure is Base || target.Structure is City)
+                                   && target.Structure.OwnerId != unit.OwnerId && target.Structure.Life > 0 && enemyUnit == null;
+
+            if (enemyMine || enemyStronghold)
+            {
+                if (reach > 1) return;
+                var (hitChance, average, most) = game.EstimateStructureAttack(unit, target.Structure);
+                string damage = hitChance <= 0 ? "cannot hurt it"
+                              : most <= 1 ? "1 damage on a hit"
+                              : $"about {average:0.#} damage on a hit (up to {most})";
+                ShowOddsPopup(tile, $"{unit.GetName()} \u2192 {target.Structure.GetName()}",
+                    $"Hit {hitChance:P0}  \u00b7  {damage}",
+                    $"{target.Structure.Life}/{target.Structure.MaxLife} life",
+                    hitChance, 0, 0, unit.MovementPoints <= 0 ? "No movement left this turn" : null);
+                return;
+            }
+
+            if (enemyUnit == null) return;
+            if (enemyUnit is Spy spy && !spy.IsRevealed) return;   // it looks like an ordinary unit; give nothing away
+
+            string blocked = null;
+            if (unit is Artillery artillery)
+            {
+                if (reach > 1)
+                {
+                    if (Math.Abs(unit.Position.X - tile.X) + Math.Abs(unit.Position.Y - tile.Y) > artillery.AttackRange) return;
+                    if (unit.MovementPoints < unit.MaxMovementPoints) blocked = "Artillery that has moved cannot fire at range";
+                }
+                else if (artillery.HasAttackedThisTurn) blocked = "Artillery attacks once per turn";
+            }
+            else if (reach > 1) return;
+
+            if (blocked == null && reach <= 1 && unit.MovementPoints < target.GetMovementCost(unit))
+                blocked = "Not enough movement left to attack";
+
+            Game.CombatOdds odds = game.EstimateCombat(unit, enemyUnit, unit.Position);
+            string perRound = odds.Ranged
+                ? $"Volley always hits for {odds.RangedDamage}"
+                : $"Win a round {odds.RoundWin:P0}";
+            string outcome = $"Destroy it {odds.DefenderDestroyed:P0}  \u00b7  Lose yours {odds.AttackerDestroyed + odds.BothDestroyed:P0}  \u00b7  Break off {odds.BrokenOff:P0}";
+            ShowOddsPopup(tile, $"{unit.GetName()} \u2192 {enemyUnit.GetName()}  ({enemyUnit.Life}/{enemyUnit.MaxLife})",
+                perRound, outcome, odds.DefenderDestroyed, odds.BrokenOff, odds.AttackerDestroyed + odds.BothDestroyed, blocked);
+        }
+
+        // A small card beside the target: title, two lines, and a bar split green / grey /
+        // red for "you win" / "undecided" / "you lose".
+        private void ShowOddsPopup(TilePosition tile, string title, string line1, string line2,
+                                   double good, double neutral, double bad, string warning)
+        {
+            const double barWidth = 190;
+            var panel = new StackPanel { Width = barWidth };
+            panel.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.Bold, Foreground = System.Windows.Media.Brushes.White, FontSize = 13 });
+            panel.Children.Add(new TextBlock { Text = line1, Foreground = System.Windows.Media.Brushes.White, FontSize = 12, Margin = new Thickness(0, 3, 0, 4) });
+
+            double rest = Math.Max(0, 1 - good - neutral - bad);
+            var bar = new StackPanel { Orientation = Orientation.Horizontal, Height = 8 };
+            void Segment(double share, byte r, byte g, byte b)
+            {
+                if (share > 0)
+                    bar.Children.Add(new Border { Width = barWidth * share, Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(r, g, b)) });
+            }
+            Segment(good, 70, 210, 100);
+            Segment(neutral + rest, 110, 122, 144);
+            Segment(bad, 235, 80, 70);
+            panel.Children.Add(new Border { Child = bar, CornerRadius = new CornerRadius(4), ClipToBounds = true });
+
+            panel.Children.Add(new TextBlock
+            {
+                Text = line2,
+                Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush"),
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 4, 0, 0)
+            });
+            if (warning != null)
+            {
+                panel.Children.Add(new TextBlock
+                {
+                    Text = warning,
+                    Foreground = (System.Windows.Media.Brush)FindResource("WarningBrush"),
+                    FontSize = 11,
+                    FontWeight = FontWeights.SemiBold,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 4, 0, 0)
+                });
+            }
+
+            var card = new Border
+            {
+                Child = panel,
+                Padding = new Thickness(10, 8, 10, 9),
+                CornerRadius = new CornerRadius(8),
+                Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(240, 18, 24, 38)),
+                BorderBrush = (System.Windows.Media.Brush)FindResource("BorderStrongBrush"),
+                BorderThickness = new Thickness(1),
+                IsHitTestVisible = false
+            };
+            card.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+
+            // Beside the target, on the side away from the attacking unit so the card does
+            // not sit on top of it; the other side if that would run off the map.
+            double rightSide = (tile.X + 1) * TILE_SIZE + 8;
+            double leftSide = tile.X * TILE_SIZE - 8 - card.DesiredSize.Width;
+            bool attackerIsToTheRight = selectedUnit != null && selectedUnit.Position.X > tile.X;
+            double left = attackerIsToTheRight ? leftSide : rightSide;
+            if (left < 0) left = rightSide;
+            else if (left + card.DesiredSize.Width > MapCanvas.Width) left = leftSide;
+            double top = Math.Min(Math.Max(0, tile.Y * TILE_SIZE - 6), Math.Max(0, MapCanvas.Height - card.DesiredSize.Height));
+            Canvas.SetLeft(card, Math.Max(0, left));
+            Canvas.SetTop(card, top);
+
+            EffectsLayer.Children.Add(card);
+            _oddsPopup = card;
+        }
+
         private void MapCanvas_MouseMove(object sender, MouseEventArgs e)
         {
+            Point hover = e.GetPosition(MapCanvas);
+            var hoverTile = new TilePosition((int)(hover.X / TILE_SIZE), (int)(hover.Y / TILE_SIZE));
+            if (game.Map.IsValidPosition(hoverTile)) { UpdateAttackOdds(hoverTile); UpdateTileHint(hoverTile); }
+            else { HideAttackOdds(); HideTileHint(); }
+
             if (!isSelectingBomberTarget || bomberForMission == null) return;
 
             Point pos = e.GetPosition(MapCanvas);
@@ -3318,11 +3786,12 @@ namespace EmpireGame
                 TileMovementCostText.Foreground = System.Windows.Media.Brushes.LightGray;
             }
 
-            // Defense bonus
-            double defenseBonus = tile.GetDefenseBonus(new Army { OwnerId = 0, Position = tilePos });
-            if (defenseBonus > 1.0)
+            // Defense bonus: the figure combat actually adds to a defender's roll here. (This
+            // used to show a percentage from Tile.GetDefenseBonus, which no fight uses.)
+            int defenseBonus = Game.GetTerrainDefenseBonus(tile.Terrain);
+            if (defenseBonus > 0)
             {
-                TileDefenseBonusText.Text = $"+{((defenseBonus - 1.0) * 100):F0}% Defense Bonus";
+                TileDefenseBonusText.Text = $"Defender gets +{defenseBonus} in combat here";
                 TileDefenseBonusText.Foreground = System.Windows.Media.Brushes.LightBlue;
                 TileDefenseBonusText.Visibility = Visibility.Visible;
             }
@@ -3451,6 +3920,46 @@ namespace EmpireGame
                 return;
 
             Tile destinationTile = game.Map.GetTile(destination);
+
+            // A land unit sent onto its own transport boards it.
+            if (unit is LandUnit && destinationTile.Units.OfType<Transport>().FirstOrDefault(t => t.OwnerId == unit.OwnerId) is Transport ship)
+            {
+                if (game.CanBoard(unit, ship, out string whyNot))
+                {
+                    string name = unit.GetName();
+                    game.BoardTransport(unit, ship);
+                    AddMessage($"{name} boarded the Transport ({ship.LoadedUnits.Count}/{Transport.MAX_CAPACITY}).", MessageType.Movement);
+                    SelectUnit(ship);
+                    game.CurrentPlayer.UpdateVision(game.Map);
+                    UpdateNextButton();
+                    RenderMap();
+                }
+                else
+                {
+                    AddMessage(whyNot, MessageType.Warning);
+                }
+                return;
+            }
+
+            // A transport sent at a neighbouring land tile puts a passenger ashore there:
+            // the one picked in the cargo list, or the first aboard.
+            if (unit is Transport carrying && carrying.LoadedUnits.Count > 0
+                && Math.Max(Math.Abs(destination.X - unit.Position.X), Math.Abs(destination.Y - unit.Position.Y)) == 1
+                && !destinationTile.CanUnitEnter(unit))
+            {
+                LandUnit passenger = SelectedPassenger(carrying);
+                if (game.UnloadFromTransport(carrying, passenger, destination))
+                {
+                    AddMessage($"{passenger.GetName()} landed at ({destination.X},{destination.Y}).", MessageType.Movement);
+                    Effects.CapturePulse(destination, MapRenderer.PlayerColor(unit.OwnerId));
+                    AfterCargoChange(carrying);
+                }
+                else
+                {
+                    AddMessage($"{passenger.GetName()} cannot land there.", MessageType.Warning);
+                }
+                return;
+            }
 
             // Military units destroy an enemy mine by attacking it (Miners capture it instead,
             // handled by the normal-move/capture path below).
@@ -3679,6 +4188,7 @@ namespace EmpireGame
                     Tile startTile = game.Map.GetTile(unit.Position);
                     startTile.Units.Remove(unit);
                     game.CurrentPlayer.Units.Remove(unit);
+                    game.PurgeLostCargo();
                     game.CurrentPlayer.Statistics.UnitsLost++;
 
                     ClearSelection();
@@ -3708,6 +4218,7 @@ namespace EmpireGame
                     if (defender != null)
                     {
                         defender.Units.Remove(enemyUnit);
+                        game.PurgeLostCargo();
                         defender.RecordUnitLoss(unit.OwnerId);
                     }
 
@@ -3793,12 +4304,18 @@ namespace EmpireGame
                 }
                 else if (unit.Life > 0 && enemyUnit.Life > 0)
                 {
-                    // Neither side destroyed — a ranged artillery volley the defender survived
+                    // Neither side destroyed: a ranged artillery volley the defender survived,
+                    // or a fight that reached the round limit. Either way the attack is
+                    // spent - without this the unit could attack again and again in a turn.
+                    unit.MovementPoints = 0;
                     SelectUnit(unit);
                     string survivorName = enemyUnit.GetName().ToLower();
                     if (enemyUnit.IsVeteran)
                         survivorName = "veteran " + survivorName;
-                    AddMessage($"💥 Barrage hit {survivorName} — {enemyUnit.Life}/{enemyUnit.MaxLife} HP remaining.", MessageType.Combat);
+                    if (unit is Artillery && attackDistance > 1)
+                        AddMessage($"💥 Barrage hit {survivorName} — {enemyUnit.Life}/{enemyUnit.MaxLife} HP remaining.", MessageType.Combat);
+                    else
+                        AddMessage($"⚔️ The fight broke off after {combatResult.Rounds.Count} rounds. Your {unit.GetName().ToLower()}: {unit.Life}/{unit.MaxLife}. Enemy {survivorName}: {enemyUnit.Life}/{enemyUnit.MaxLife}.", MessageType.Combat);
                 }
                 else
                 {
@@ -3806,6 +4323,7 @@ namespace EmpireGame
                     // rather than leaving two 0-HP units selectable on the map.
                     game.Map.GetTile(unit.Position)?.Units.Remove(unit);
                     game.CurrentPlayer.Units.Remove(unit);
+                    game.PurgeLostCargo();
                     game.CurrentPlayer.Statistics.UnitsLost++;
 
                     destinationTile.Units.Remove(enemyUnit);
@@ -3813,6 +4331,7 @@ namespace EmpireGame
                     if (mutualDefender != null)
                     {
                         mutualDefender.Units.Remove(enemyUnit);
+                        game.PurgeLostCargo();
                         mutualDefender.RecordUnitLoss(unit.OwnerId);
                     }
                     game.CurrentPlayer.RecordEnemyKill();
@@ -4005,6 +4524,10 @@ namespace EmpireGame
         private const int SlideMilliseconds = 130;
         private Unit _slidingUnit;
         private FrameworkElement _slidingVisual;
+
+        // Units currently drawn by a WPF element above the map and so left out of the bitmap:
+        // the one sliding under the player's orders, and any being shown in an AI replay.
+        private readonly HashSet<Unit> _hiddenUnits = new HashSet<Unit>();
         private MapEffects _mapEffects;
 
         private MapEffects Effects => _mapEffects ??= new MapEffects(() => EffectsLayer, () => TILE_SIZE);
@@ -4026,6 +4549,7 @@ namespace EmpireGame
             {
                 EndSlide();
                 _slidingUnit = unit;
+                _hiddenUnits.Add(unit);
                 _slidingVisual = CreateUnitVisual(unit);
                 Canvas.SetLeft(_slidingVisual, from.X * TILE_SIZE);
                 Canvas.SetTop(_slidingVisual, from.Y * TILE_SIZE);
@@ -4041,7 +4565,7 @@ namespace EmpireGame
             moveY.Completed += (s, e) => finished.TrySetResult(true);
             _slidingVisual.BeginAnimation(Canvas.LeftProperty, moveX);
             _slidingVisual.BeginAnimation(Canvas.TopProperty, moveY);
-            await finished.Task;
+            await CompletedOrOverdue(finished.Task, milliseconds);
         }
 
         // Ends a slide: the unit goes back to being drawn by the map. Callers render afterwards.
@@ -4052,7 +4576,128 @@ namespace EmpireGame
                 EffectsLayer.Children.Remove(_slidingVisual);
                 _slidingVisual = null;
             }
+            if (_slidingUnit != null)
+                _hiddenUnits.Remove(_slidingUnit);
             _slidingUnit = null;
+        }
+
+        // ───────── replaying an AI player's moves ─────────
+        // An AI turn is computed in one go with nothing drawn; before this, the map simply
+        // changed and the player had to work out what had happened. The controller records
+        // each move, and this plays back the ones the player could see: every unit involved
+        // is first shown where it started, then each in turn slides along its steps. Space
+        // or Escape skips the rest. Combat replays still follow after all AI turns.
+
+        private bool _aiReplayRunning;
+        private bool _skipAiReplay;
+
+        private static Task AnimateTo(FrameworkElement visual, double fromX, double fromY, double toX, double toY, int milliseconds)
+        {
+            var finished = new TaskCompletionSource<bool>();
+            var duration = TimeSpan.FromMilliseconds(milliseconds);
+            var moveX = new System.Windows.Media.Animation.DoubleAnimation(fromX, toX, duration);
+            var moveY = new System.Windows.Media.Animation.DoubleAnimation(fromY, toY, duration);
+            moveY.Completed += (s, e) => finished.TrySetResult(true);
+            visual.BeginAnimation(Canvas.LeftProperty, moveX);
+            visual.BeginAnimation(Canvas.TopProperty, moveY);
+            return CompletedOrOverdue(finished.Task, milliseconds);
+        }
+
+        // An animation's Completed event is what moves the game on. If it should ever fail to
+        // arrive (the element was removed, rendering was suspended), carry on shortly after
+        // the animation was due to end rather than leave the turn waiting for ever.
+        private static async Task CompletedOrOverdue(Task completed, int milliseconds) =>
+            await Task.WhenAny(completed, Task.Delay(milliseconds + 400));
+
+        private void PlaceVisual(FrameworkElement visual, TilePosition tile)
+        {
+            visual.BeginAnimation(Canvas.LeftProperty, null);   // release any finished animation's hold
+            visual.BeginAnimation(Canvas.TopProperty, null);
+            Canvas.SetLeft(visual, tile.X * TILE_SIZE);
+            Canvas.SetTop(visual, tile.Y * TILE_SIZE);
+        }
+
+        private async Task ReplayAiMovesAsync(IReadOnlyList<(Unit Unit, TilePosition From, TilePosition To)> moves, string playerName)
+        {
+            // Each unit's steps, units in the order they first moved
+            var order = new List<Unit>();
+            var steps = new Dictionary<Unit, List<(TilePosition From, TilePosition To)>>();
+            foreach (var move in moves)
+            {
+                if (!steps.TryGetValue(move.Unit, out var list))
+                {
+                    steps[move.Unit] = list = new List<(TilePosition, TilePosition)>();
+                    order.Add(move.Unit);
+                }
+                list.Add((move.From, move.To));
+            }
+
+            // Only what the player could see: a step counts if either end is in view
+            bool Seen((TilePosition From, TilePosition To) step) => IsVisibleToHuman(step.From) || IsVisibleToHuman(step.To);
+            List<Unit> shown = order.Where(u => steps[u].Any(Seen)).ToList();
+            if (shown.Count == 0)
+                return;
+
+            // About 3.5 seconds for the whole replay, however many steps there are
+            int seenSteps = shown.Sum(u => steps[u].Count(Seen));
+            int perStep = Math.Clamp(3500 / seenSteps, 45, 120);
+
+            var visuals = new Dictionary<Unit, FrameworkElement>();
+            _aiReplayRunning = true;
+            _skipAiReplay = false;
+            AIStatusText.Text = $"{playerName} is moving...  (Space to skip)";
+            try
+            {
+                foreach (Unit unit in shown)
+                {
+                    TilePosition start = steps[unit][0].From;
+                    FrameworkElement visual = CreateUnitVisual(unit);
+                    PlaceVisual(visual, start);
+                    visual.Visibility = IsVisibleToHuman(start) ? Visibility.Visible : Visibility.Hidden;
+                    EffectsLayer.Children.Add(visual);
+                    visuals[unit] = visual;
+                    _hiddenUnits.Add(unit);
+                }
+                RenderMap();   // the map as the AI left it, minus the units about to be shown moving
+
+                foreach (Unit unit in shown)
+                {
+                    FrameworkElement visual = visuals[unit];
+                    foreach (var step in steps[unit])
+                    {
+                        if (_skipAiReplay) break;
+
+                        if (Seen(step))
+                        {
+                            visual.Visibility = Visibility.Visible;
+                            await AnimateTo(visual, step.From.X * TILE_SIZE, step.From.Y * TILE_SIZE,
+                                            step.To.X * TILE_SIZE, step.To.Y * TILE_SIZE, perStep);
+                        }
+                        else
+                        {
+                            PlaceVisual(visual, step.To);
+                        }
+                        visual.Visibility = IsVisibleToHuman(step.To) ? Visibility.Visible : Visibility.Hidden;
+                    }
+
+                    // This unit is done: hand it back to the map at wherever it ended up
+                    EffectsLayer.Children.Remove(visual);
+                    visuals.Remove(unit);
+                    _hiddenUnits.Remove(unit);
+                    if (_skipAiReplay) break;
+                    RenderMap();
+                }
+            }
+            finally
+            {
+                foreach (var pair in visuals)
+                {
+                    EffectsLayer.Children.Remove(pair.Value);
+                    _hiddenUnits.Remove(pair.Key);
+                }
+                _aiReplayRunning = false;
+                RenderMap();
+            }
         }
 
         // The unit as the map draws it: owner ring behind, sprite centred, one tile square.
@@ -4806,10 +5451,14 @@ namespace EmpireGame
                 await Task.Delay(300);
 
                 // Execute AI turn with message callback
+                string aiName = game.CurrentPlayer.Name;
                 aiController.ExecuteAITurn(game.CurrentPlayer, (message, type) =>
                 {
                     AddMessage(message, type);
                 });
+
+                // Show the player what they could see of it
+                await ReplayAiMovesAsync(aiController.MovesThisTurn.ToList(), aiName);
 
                 game.NextTurn();
 
@@ -4903,14 +5552,137 @@ namespace EmpireGame
         // RenderMap that had drifted (it dropped the mine markers and supply lines).
         private void RenderMapFromHumanPerspective() => RenderMap();
 
+        // ───────────────────────── Save and load ─────────────────────────
+
+        private static string SaveFolder
+        {
+            get
+            {
+                string folder = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Empire Saves");
+                System.IO.Directory.CreateDirectory(folder);
+                return folder;
+            }
+        }
+
+        // A game is saved between the player's own actions. In the middle of an AI turn, a
+        // move animation or a satellite placement the engine holds half-finished work in
+        // queues that the save file does not carry.
+        private bool IsQuietEnoughToSave(string action)
+        {
+            if (game == null)
+                return false;
+            if (!IsHumanInputAllowed() || _aiReplayRunning || isSelectingGeosyncLocation)
+            {
+                MessageDialog.Show(this, $"Wait until it is your turn and nothing is moving, then {action}.", "Not Now");
+                return false;
+            }
+            return true;
+        }
+
         private void SaveGameButton_Click(object sender, RoutedEventArgs e)
         {
-            MessageDialog.Show(this, "Save not yet implemented.", "Save Game");
+            if (!IsQuietEnoughToSave("save"))
+                return;
+
+            var dialog = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = "Save Game",
+                Filter = SaveGame.FileFilter,
+                InitialDirectory = SaveFolder,
+                FileName = $"{gameSettings.CommanderName} turn {game.TurnNumber}.empire.json",
+                AddExtension = false,
+                OverwritePrompt = true
+            };
+            if (dialog.ShowDialog(this) != true)
+                return;
+
+            try
+            {
+                SaveGame.Save(dialog.FileName, game, gameSettings, messageLog.Items, TILE_SIZE);
+                AddMessage($"Game saved to {System.IO.Path.GetFileName(dialog.FileName)}.", MessageType.Success);
+            }
+            catch (Exception ex)
+            {
+                MessageDialog.Show(this, $"The game could not be saved.\n\n{ex.Message}", "Save Game");
+            }
         }
 
         private void LoadGameButton_Click(object sender, RoutedEventArgs e)
         {
-            MessageDialog.Show(this, "Load not yet implemented.", "Load Game");
+            if (!IsQuietEnoughToSave("load"))
+                return;
+
+            var dialog = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "Load Game",
+                Filter = SaveGame.FileFilter,
+                InitialDirectory = SaveFolder
+            };
+            if (dialog.ShowDialog(this) != true)
+                return;
+
+            // Read the whole file before touching the game in play: a file that cannot be
+            // read leaves the current game exactly as it was.
+            SaveGame.Loaded loaded;
+            try
+            {
+                loaded = SaveGame.Load(dialog.FileName);
+            }
+            catch (Exception ex)
+            {
+                MessageDialog.Show(this, $"That file could not be loaded.\n\n{ex.Message}", "Load Game");
+                return;
+            }
+
+            InstallLoadedGame(loaded, System.IO.Path.GetFileName(dialog.FileName));
+        }
+
+        // Replaces the game in play with a loaded one. The counterpart of InitializeGame
+        // for a game that already exists: nothing is generated, everything that pointed at
+        // the old game (renderer, AI controller, selection, effects in flight) is replaced.
+        internal void InstallLoadedGame(SaveGame.Loaded loaded, string fileName)
+        {
+            ClearSelection();
+            isSelectingGeosyncLocation = false;
+            geosyncToPlace = null;
+
+            gameSettings = loaded.Settings;
+            game = loaded.Game;
+            TILE_SIZE = loaded.TileSize;
+
+            messageLog = new MessageLog();
+            foreach (GameMessage message in loaded.Messages)
+                messageLog.Items.Add(message);
+
+            mapRenderer = new MapRenderer(game, TILE_SIZE) { ShowGrid = showGrid };
+            _effectsLayer?.Children.Clear();
+            _slidingUnit = null;
+            _slidingVisual = null;
+            _hiddenUnits.Clear();
+            _oddsPopup = null;
+            _oddsTile = new TilePosition(-1, -1);
+
+            // The AI controller keeps nothing between turns that the game does not hold
+            aiController = new AIController(game);
+
+            EnableGameControls();
+            messageLog.AddMessage($"Game loaded from {fileName}: turn {game.TurnNumber}, map seed {gameSettings.Seed}.", MessageType.Success);
+            UpdateMessageLog();
+
+            RenderMap();
+            UpdateGameInfo();
+            UpdateNextButton();
+            UpdateEndTurnButtonImage();
+            UpdateResourceDisplay();
+            UpdateZoomDisplay();
+
+            // Open on the player's own territory rather than wherever the last game was looking
+            Player human = game.Players[0];
+            if (human.Structures.Count > 0)
+                CenterOnPosition(human.Structures[0].Position);
+            else if (human.Units.Count > 0)
+                CenterOnPosition(human.Units[0].Position);
         }
 
         private void UpdateSubmarineDisplay(Submarine submarine)
@@ -4950,6 +5722,13 @@ namespace EmpireGame
             {
                 CarrierContentsList.Items.Add(MakeUnitRow(aircraft, null));
             }
+
+            UnloadCargoButton.Content = "Launch";
+            UnloadAllCargoButton.Visibility = Visibility.Collapsed;
+            CargoHintText.Text = carrier.DockedAircraft.Count > 0
+                ? "Pick an aircraft and press Launch. It takes off refuelled onto a free tile beside the carrier."
+                : "Aircraft land here with the Land command when they are next to the carrier.";
+            RefreshCargoButtons();
         }
 
         private void UpdateTransportDisplay(Transport transport)
@@ -4973,6 +5752,93 @@ namespace EmpireGame
             {
                 CarrierContentsList.Items.Add(MakeUnitRow(embarkedUnit, null));
             }
+
+            UnloadCargoButton.Content = "Unload";
+            UnloadAllCargoButton.Visibility = Visibility.Visible;
+            CargoHintText.Text = transport.EmbarkedUnits.Count > 0
+                ? "Right-click a land tile beside the transport to put a unit ashore there, or use the buttons. A landed unit cannot move until next turn."
+                : "To board: select a land unit next to the transport and right-click the transport.";
+            RefreshCargoButtons();
+        }
+
+        // ───────── cargo: transports and carriers ─────────
+
+        private void CarrierContentsList_SelectionChanged(object sender, SelectionChangedEventArgs e) => RefreshCargoButtons();
+
+        private void RefreshCargoButtons()
+        {
+            bool mine = selectedUnit != null && selectedUnit.OwnerId == game.CurrentPlayer.PlayerId && !game.CurrentPlayer.IsAI;
+            bool hasCargo = CarrierContentsList.Items.Count > 0;
+            UnloadCargoButton.IsEnabled = mine && hasCargo;
+            UnloadAllCargoButton.IsEnabled = mine && hasCargo;
+        }
+
+        // The passenger picked in the cargo list, or the first aboard when none is picked.
+        private LandUnit SelectedPassenger(Transport transport)
+        {
+            int index = CarrierContentsList.SelectedIndex;
+            return index >= 0 && index < transport.LoadedUnits.Count ? transport.LoadedUnits[index] : transport.LoadedUnits[0];
+        }
+
+        private void AfterCargoChange(Unit vessel)
+        {
+            SelectUnit(vessel);
+            game.CurrentPlayer.UpdateVision(game.Map);
+            game.UpdateSupplyLines();
+            UpdateNextButton();
+            UpdateResourceDisplay();
+            RenderMap();
+        }
+
+        private void UnloadCargoButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (selectedUnit is Transport transport && transport.LoadedUnits.Count > 0)
+            {
+                LandUnit passenger = SelectedPassenger(transport);
+                List<TilePosition> tiles = game.GetUnloadTiles(transport, passenger);
+                if (tiles.Count == 0)
+                {
+                    AddMessage($"No land beside the transport where {passenger.GetName()} can go ashore.", MessageType.Warning);
+                    return;
+                }
+                game.UnloadFromTransport(transport, passenger, tiles[0]);
+                AddMessage($"{passenger.GetName()} landed at ({tiles[0].X},{tiles[0].Y}).", MessageType.Movement);
+                AfterCargoChange(transport);
+            }
+            else if (selectedUnit is Carrier carrier && carrier.DockedAircraft.Count > 0)
+            {
+                int index = CarrierContentsList.SelectedIndex;
+                AirUnit aircraft = carrier.DockedAircraft[index >= 0 && index < carrier.DockedAircraft.Count ? index : 0];
+                if (!game.LaunchFromCarrier(carrier, aircraft))
+                {
+                    AddMessage("No free tile beside the carrier to launch onto.", MessageType.Warning);
+                    return;
+                }
+                AddMessage($"{aircraft.GetName()} launched from the Carrier.", MessageType.Movement);
+                AfterCargoChange(carrier);
+            }
+        }
+
+        private void UnloadAllCargoButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (!(selectedUnit is Transport transport))
+                return;
+
+            int landed = 0;
+            foreach (LandUnit passenger in transport.LoadedUnits.ToList())
+            {
+                List<TilePosition> tiles = game.GetUnloadTiles(transport, passenger);
+                if (tiles.Count > 0 && game.UnloadFromTransport(transport, passenger, tiles[0]))
+                    landed++;
+            }
+
+            int left = transport.LoadedUnits.Count;
+            AddMessage(landed == 0
+                    ? "No land beside the transport to put units ashore."
+                    : $"{landed} unit(s) went ashore" + (left > 0 ? $"; {left} still aboard (no room for them)." : "."),
+                landed == 0 ? MessageType.Warning : MessageType.Movement);
+            if (landed > 0)
+                AfterCargoChange(transport);
         }
 
         private void UpdatePatrolBoatDisplay(PatrolBoat patrolBoat)
@@ -5240,6 +6106,7 @@ namespace EmpireGame
                             srcTile.Units.Remove(airUnit);
                             carrier.DockedAircraft.Add(airUnit);
                             airUnit.HomeBaseId = -2; // -2 = on carrier
+                            airUnit.CarriedBy = carrier;
                             airUnit.Fuel = airUnit.MaxFuel;
                             airUnit.MovementPoints = 0;
                             airUnit.Position = new TilePosition(-1, -1);
@@ -5652,6 +6519,25 @@ namespace EmpireGame
 
         private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
         {
+            // Skip the rest of an AI movement replay
+            if (_aiReplayRunning && (e.Key == Key.Space || e.Key == Key.Escape))
+            {
+                _skipAiReplay = true;
+                e.Handled = true;
+                return;
+            }
+
+            // Space is Next Unit wherever the focus is. Handled here, on the way down, because
+            // a focused button would otherwise take Space as a click on itself - which is why
+            // the "(Space)" on the Next Unit button only ever worked when that button had focus.
+            if (e.Key == Key.Space && !IsTypingTarget(Keyboard.FocusedElement) && game != null)
+            {
+                if (IsHumanInputAllowed() && !game.HasSurrendered)
+                    Press(NextUnitButton);
+                e.Handled = true;
+                return;
+            }
+
 #if DEBUG
             if (e.Key == Key.D && e.KeyboardDevice.Modifiers == ModifierKeys.Control)
             {
@@ -5674,17 +6560,102 @@ namespace EmpireGame
             {
                 ZoomOut();
             }
+            else if (HandleCommandKey(e.Key)) e.Handled = true;
+            // Arrow keys scroll the map three tiles at a time
+            else if (e.Key == Key.Left) { ScrollMapByTiles(-3, 0); e.Handled = true; }
+            else if (e.Key == Key.Right) { ScrollMapByTiles(3, 0); e.Handled = true; }
+            else if (e.Key == Key.Up) { ScrollMapByTiles(0, -3); e.Handled = true; }
+            else if (e.Key == Key.Down) { ScrollMapByTiles(0, 3); e.Handled = true; }
         }
 
-        private void ZoomIn()
+        private void ZoomIn() => SetZoom(TILE_SIZE + 8);
+
+        // ───────── keyboard shortcuts ─────────
+        // A shortcut presses the button it stands for, and only when that button is on
+        // screen and enabled. So a key can never do something the mouse could not do at that
+        // moment, and each command keeps its one implementation: the button's Click handler.
+
+        private (Key Key, Button Button, string What)[] UnitCommandKeys() => new[]
         {
-            if (TILE_SIZE < MAX_TILE_SIZE)
+            (Key.K, CircularSkipButton, "Skip this unit for the turn"),
+            (Key.Z, CircularSleepButton, "Sleep"),
+            (Key.W, CircularWakeUpButton, "Wake up"),
+            (Key.S, CircularSentryButton, "Sentry"),
+            (Key.P, CircularPatrolButton, "Patrol"),
+            (Key.L, CircularLandButton, "Land"),
+            (Key.R, CircularRTBButton, "Return to base"),
+            (Key.B, CircularBombButton, "Bombing run"),
+            (Key.U, CircularSubmergeButton, "Submerge or surface"),
+            (Key.V, CircularParkButton, "Park in the structure"),
+        };
+
+        private static bool IsTypingTarget(IInputElement focused) =>
+            focused is System.Windows.Controls.Primitives.TextBoxBase || focused is ComboBox || focused is ComboBoxItem;
+
+        private static bool Press(Button button)
+        {
+            if (button == null || !button.IsVisible || !button.IsEnabled)
+                return false;
+            button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            return true;
+        }
+
+        private bool HandleCommandKey(Key key)
+        {
+            if (game == null || IsTypingTarget(Keyboard.FocusedElement)) return false;
+            if ((Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt)) != 0) return false;
+
+            // Always available: looking around and help
+            switch (key)
             {
-                TILE_SIZE += 8;  // Increase by 8 pixels
-                RecreateMapRenderer();
-                RenderMap();
-                AddMessage($"Zoom: {TILE_SIZE}x{TILE_SIZE}", MessageType.Info);
+                case Key.F1: ShowShortcutHelp(); return true;
+                case Key.G: return Press(ToggleGridButton);
+                case Key.M: return Press(ToggleMinimapButton);
+                case Key.C:
+                    if (selectedUnit != null && selectedUnit.Position.X >= 0) { CenterOnPosition(selectedUnit.Position); return true; }
+                    if (selectedStructure != null) { CenterOnPosition(selectedStructure.Position); return true; }
+                    return false;
             }
+
+            // Orders: only on the player's turn, and not while something is animating
+            if (!IsHumanInputAllowed() || game.HasSurrendered) return false;
+
+            if (key == Key.Enter) return Press(EndTurnButton);
+            foreach (var (shortcut, button, _) in UnitCommandKeys())
+                if (shortcut == key) return Press(button);
+            return false;
+        }
+
+        // Each command button says which key presses it
+        private void ApplyShortcutTooltips()
+        {
+            foreach (var (key, button, what) in UnitCommandKeys())
+                button.ToolTip = $"{(button.ToolTip as string ?? what)}  ({key})";
+
+            NextUnitButton.ToolTip = "Select the next unit that can still move  (Space)";
+            EndTurnButton.ToolTip = "End turn  (Enter)";
+            ToggleGridButton.ToolTip = "Show or hide the tile grid  (G)";
+            ToggleMinimapButton.ToolTip = "Show or hide the minimap  (M)";
+        }
+
+        private void ShowShortcutHelp()
+        {
+            var lines = new System.Text.StringBuilder();
+            lines.AppendLine("Space	Next unit");
+            lines.AppendLine("Enter	End turn");
+            foreach (var (key, _, what) in UnitCommandKeys())
+                lines.AppendLine($"{key}	{what}");
+            lines.AppendLine();
+            lines.AppendLine("C	Centre on the selection");
+            lines.AppendLine("G	Grid on or off");
+            lines.AppendLine("M	Minimap on or off");
+            lines.AppendLine("+  -	Zoom (or the mouse wheel)");
+            lines.AppendLine("Arrows	Scroll the map");
+            lines.AppendLine("Middle drag	Pan the map");
+            lines.AppendLine("F1	This list");
+            lines.AppendLine();
+            lines.Append("A key works only when its button is showing and enabled.");
+            MessageDialog.Show(this, lines.ToString(), "Keyboard shortcuts");
         }
 
         private void DebugCommandInput_KeyDown(object sender, KeyEventArgs e)
@@ -5975,16 +6946,7 @@ namespace EmpireGame
             await tcs.Task;
         }
 
-        private void ZoomOut()
-        {
-            if (TILE_SIZE > MIN_TILE_SIZE)
-            {
-                TILE_SIZE -= 8;  // Decrease by 8 pixels
-                RecreateMapRenderer();
-                RenderMap();
-                AddMessage($"Zoom: {TILE_SIZE}x{TILE_SIZE}", MessageType.Info);
-            }
-        }
+        private void ZoomOut() => SetZoom(TILE_SIZE - 8);
 
         private void RecreateMapRenderer()
         {
@@ -6275,6 +7237,18 @@ namespace EmpireGame
                     unit.IsVeteran = true;
                     unit.Life = Math.Max(1, unit.MaxLife - 1);
                     SelectUnit(unit);
+
+                    // An enemy beside it, and the odds card as if the mouse were over that enemy
+                    TilePosition beside = game.FindAdjacentEmptyTile(unit.Position, unit);
+                    if (beside.X >= 0)
+                    {
+                        var foe = new Tank { UnitId = game.NextUnitId(), OwnerId = 1, Position = beside };
+                        game.Players[1].Units.Add(foe);
+                        game.Map.GetTile(beside).Units.Add(foe);
+                        human.UpdateVision(game.Map);
+                        UpdateAttackOdds(beside);
+                        UpdateTileHint(beside);
+                    }
                 }
             }
             RenderMap();

@@ -77,7 +77,8 @@
                                         <Border Grid.Column="2" Height="1" VerticalAlignment="Center" Background="{StaticResource BorderStrongBrush}"/>
                                     </Grid>
 
-                                    <Grid x:Name="MessageRow" Margin="0,1">
+                                    <Grid x:Name="MessageRow" Margin="0,1" Background="Transparent"
+                                          MouseLeftButtonUp="MessageRow_MouseLeftButtonUp">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="3"/>
                                             <ColumnDefinition Width="Auto"/>
@@ -93,6 +94,10 @@
                                     </Grid>
                                 </Grid>
                                 <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding HasLocation}" Value="True">
+                                        <Setter TargetName="MessageRow" Property="Cursor" Value="Hand"/>
+                                        <Setter TargetName="MessageRow" Property="ToolTip" Value="Click to go to this place on the map"/>
+                                    </DataTrigger>
                                     <DataTrigger Binding="{Binding IsDivider}" Value="True">
                                         <Setter TargetName="DividerRow" Property="Visibility" Value="Visible"/>
                                         <Setter TargetName="MessageRow" Property="Visibility" Value="Collapsed"/>
@@ -136,8 +141,14 @@
                     </StackPanel>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Button x:Name="SaveGameButton" Content="Save" Height="30" Padding="12,0" Margin="0,0,6,0"
+                                Click="SaveGameButton_Click" ToolTip="Save this game to a file"/>
+                        <Button x:Name="LoadGameButton" Content="Load" Height="30" Padding="12,0" Margin="0,0,14,0"
+                                Click="LoadGameButton_Click" ToolTip="Load a saved game"/>
                         <Button x:Name="ToggleGridButton" Content="Grid" Height="30" Padding="12,0" Margin="0,0,14,0"
                                 Click="ToggleGridButton_Click" ToolTip="Show or hide the tile grid"/>
+                        <Button x:Name="ToggleMinimapButton" Content="Map" Height="30" Padding="12,0" Margin="0,0,14,0"
+                                Click="ToggleMinimapButton_Click" ToolTip="Show or hide the minimap"/>
                         <Button x:Name="ZoomOutButton" Content="-" Width="30" Height="30" Click="ZoomOutButton_Click" Margin="0,0,5,0" Style="{StaticResource StepperButton}"/>
                         <TextBlock x:Name="ZoomLevelText" Text="32px" FontSize="14" Foreground="White" VerticalAlignment="Center" Margin="5,0"/>
                         <Button x:Name="ZoomInButton" Content="+" Width="30" Height="30" Click="ZoomInButton_Click" Margin="5,0,0,0" Style="{StaticResource StepperButton}"/>
@@ -147,12 +158,39 @@
             <!-- Map ScrollViewer -->
             <ScrollViewer x:Name="MapScrollViewer" Grid.Row="1" 
                          HorizontalScrollBarVisibility="Auto" 
-                         VerticalScrollBarVisibility="Auto">
+                         VerticalScrollBarVisibility="Auto"
+                         PreviewMouseWheel="MapScrollViewer_PreviewMouseWheel"
+                         PreviewMouseDown="MapScrollViewer_PreviewMouseDown"
+                         PreviewMouseMove="MapScrollViewer_PreviewMouseMove"
+                         PreviewMouseUp="MapScrollViewer_PreviewMouseUp"
+                         ScrollChanged="MapScrollViewer_ScrollChanged">
                 <Canvas x:Name="MapCanvas" Background="{StaticResource BgBrush}"
                        MouseLeftButtonDown="MapCanvas_MouseLeftButtonDown"
                        MouseRightButtonDown="MapCanvas_MouseRightButtonDown"
-                       MouseMove="MapCanvas_MouseMove"/>
+                       MouseMove="MapCanvas_MouseMove"
+                       MouseLeave="MapCanvas_MouseLeave"/>
             </ScrollViewer>
+
+            <!-- What is under the pointer: terrain, cost to enter, defence, owner, structure, units -->
+            <Border x:Name="TileHintPanel" Grid.Row="1" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                    Margin="12,0,0,28" Padding="10,6" CornerRadius="6" IsHitTestVisible="False"
+                    Background="#E6101826" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1">
+                <StackPanel x:Name="TileHintContent" Orientation="Horizontal"/>
+            </Border>
+
+            <!-- Minimap: the whole map at a glance, a box for what is on screen, click or drag to go there -->
+            <Border x:Name="MinimapPanel" Grid.Row="1" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,28,28"
+                    Background="#E6101826" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1" CornerRadius="6" Padding="4">
+                <Grid x:Name="MinimapHost" Width="180" Height="180" Cursor="Hand" Background="Transparent"
+                      MouseLeftButtonDown="Minimap_MouseLeftButtonDown"
+                      MouseMove="Minimap_MouseMove"
+                      MouseLeftButtonUp="Minimap_MouseLeftButtonUp">
+                    <Image x:Name="MinimapImage" Stretch="Fill" RenderOptions.BitmapScalingMode="NearestNeighbor" IsHitTestVisible="False"/>
+                    <Canvas ClipToBounds="True" IsHitTestVisible="False">
+                        <Rectangle x:Name="MinimapViewport" Stroke="White" StrokeThickness="1.5" Fill="#22FFFFFF"/>
+                    </Canvas>
+                </Grid>
+            </Border>
 
             <!-- AI Thinking Overlay -->
             <Border Grid.Row="1" x:Name="AIThinkingPanel" Visibility="Collapsed" 
@@ -762,7 +800,13 @@
                                 <ProgressBar x:Name="CarrierCapacityBar" Height="20" Minimum="0" Maximum="100"/>
                                 <TextBlock x:Name="CarrierCapacityText" Text="0/0" Style="{StaticResource BarLabel}"/>
                             </Grid>
-                            <ListBox x:Name="CarrierContentsList" Height="80"/>
+                            <ListBox x:Name="CarrierContentsList" Height="96" SelectionChanged="CarrierContentsList_SelectionChanged"/>
+                            <WrapPanel Margin="0,5,0,0">
+                                <Button x:Name="UnloadCargoButton" Content="Unload" Width="88" Margin="2" Click="UnloadCargoButton_Click"/>
+                                <Button x:Name="UnloadAllCargoButton" Content="Unload All" Width="96" Margin="2" Click="UnloadAllCargoButton_Click"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="CargoHintText" FontSize="11" TextWrapping="Wrap" Margin="2,4,0,0"
+                                       Foreground="{StaticResource TextMutedBrush}"/>
                         </StackPanel>
 
                         <!-- Special Unit Warnings/Info -->
