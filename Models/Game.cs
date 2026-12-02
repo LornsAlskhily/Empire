@@ -1710,6 +1710,168 @@ public class Game
     /// </summary>
     public const int MaxRoundsPerAttack = 3;
 
+    /// <summary>The fixed numbers of one fight: what each side adds to its roll, and the special cases.</summary>
+    public readonly struct CombatTerms
+    {
+        public CombatTerms(int attackerOffset, int defenderOffset, bool ranged, bool defenderAnswers, int rangedDamage)
+        {
+            AttackerOffset = attackerOffset;
+            DefenderOffset = defenderOffset;
+            Ranged = ranged;
+            DefenderAnswers = defenderAnswers;
+            RangedDamage = rangedDamage;
+        }
+
+        /// <summary>Added to the attacker's 1-100 roll to give its score.</summary>
+        public int AttackerOffset { get; }
+        /// <summary>Added to the defender's 1-100 roll to give its score.</summary>
+        public int DefenderOffset { get; }
+        /// <summary>An artillery volley from more than one tile away: one round, always hits.</summary>
+        public bool Ranged { get; }
+        /// <summary>False when the defender neither rolls nor strikes back.</summary>
+        public bool DefenderAnswers { get; }
+        /// <summary>Life a ranged volley removes.</summary>
+        public int RangedDamage { get; }
+    }
+
+    public CombatTerms GetCombatTerms(Unit attacker, Unit defender, TilePosition attackerPosition)
+    {
+        Tile defenderTile = Map.GetTile(defender.Position);
+
+        // Chebyshev distance: adjacency is 8-directional everywhere else in the game, so a
+        // diagonal neighbor is a melee attack, not a ranged volley.
+        bool ranged = attacker is Artillery
+            && Math.Max(Math.Abs(attackerPosition.X - defender.Position.X),
+                        Math.Abs(attackerPosition.Y - defender.Position.Y)) > 1;
+
+        int attackerOffset = attacker.Attack * StatWeight
+                           + (attacker.IsVeteran ? 5 : 0)
+                           + GetAttackBonus(attacker, defender)
+                           - defender.Defense * StatWeight;
+
+        int defenderOffset = defender.Attack * StatWeight
+                           + (defender.IsVeteran ? 5 : 0)
+                           + GetTerrainDefenseBonus(defenderTile.Terrain)
+                           + (defenderTile.Structure != null ? 10 : 0)
+                           + GetAttackBonus(defender, attacker)
+                           - attacker.Defense * StatWeight;
+
+        // A ranged volley does 2, less 1 for defensive terrain and 1 for a structure, never under 1
+        int rangedDamage = 2;
+        if (GetTerrainDefenseBonus(defenderTile.Terrain) > 0) rangedDamage--;
+        if (defenderTile.Structure != null) rangedDamage--;
+        rangedDamage = Math.Max(1, rangedDamage);
+
+        return new CombatTerms(attackerOffset, defenderOffset, ranged, !ranged && !defender.IsDisruptingSupply, rangedDamage);
+    }
+
+    /// <summary>What an attack is likely to do, worked out exactly rather than by trial.</summary>
+    public sealed class CombatOdds
+    {
+        /// <summary>Chances for a single round, from the attacker's side.</summary>
+        public double RoundWin, RoundTie, RoundLoss;
+
+        /// <summary>
+        /// How the whole attack ends. These four add up to 1. "Broken off" is both units
+        /// still alive when the round limit is reached (or the target surviving a volley).
+        /// </summary>
+        public double DefenderDestroyed, AttackerDestroyed, BothDestroyed, BrokenOff;
+
+        public bool Ranged;
+        public int RangedDamage;
+    }
+
+    /// <summary>
+    /// The odds of an attack, without fighting it or changing anything. Uses the same
+    /// terms as <see cref="CalculateCombat"/> and follows the same rounds, so it is the
+    /// true distribution of that method's results.
+    /// </summary>
+    public CombatOdds EstimateCombat(Unit attacker, Unit defender, TilePosition attackerPosition)
+    {
+        CombatTerms terms = GetCombatTerms(attacker, defender, attackerPosition);
+        var odds = new CombatOdds { Ranged = terms.Ranged, RangedDamage = terms.RangedDamage };
+
+        if (terms.Ranged)
+        {
+            odds.RoundWin = 1;
+            bool kills = defender.Life - terms.RangedDamage <= 0;
+            odds.DefenderDestroyed = kills ? 1 : 0;
+            odds.BrokenOff = kills ? 0 : 1;
+            return odds;
+        }
+
+        if (!terms.DefenderAnswers)
+        {
+            odds.RoundWin = 1;
+        }
+        else
+        {
+            // Both rolls are 1-100 and independent: count the 10,000 pairs
+            int wins = 0, ties = 0;
+            int lead = terms.AttackerOffset - terms.DefenderOffset;
+            for (int a = 1; a <= 100; a++)
+                for (int d = 1; d <= 100; d++)
+                {
+                    int difference = a - d + lead;
+                    if (difference > 0) wins++;
+                    else if (difference == 0) ties++;
+                }
+            odds.RoundWin = wins / 10000.0;
+            odds.RoundTie = ties / 10000.0;
+            odds.RoundLoss = 1 - odds.RoundWin - odds.RoundTie;
+        }
+
+        // Follow every way the rounds can go, carrying the probability of each (attacker
+        // life, defender life) pair forward.
+        var alive = new Dictionary<(int attackerLife, int defenderLife), double> { [(attacker.Life, defender.Life)] = 1.0 };
+        for (int round = 0; round < MaxRoundsPerAttack && alive.Count > 0; round++)
+        {
+            var next = new Dictionary<(int, int), double>();
+            foreach (var state in alive)
+            {
+                (int attackerLife, int defenderLife) = state.Key;
+                Settle(attackerLife, defenderLife - 1, state.Value * odds.RoundWin);
+                Settle(attackerLife - 1, defenderLife, state.Value * odds.RoundLoss);
+                Settle(attackerLife - 1, defenderLife - 1, state.Value * odds.RoundTie);
+            }
+            alive = next;
+
+            void Settle(int attackerLife, int defenderLife, double chance)
+            {
+                if (chance <= 0) return;
+                if (attackerLife <= 0 && defenderLife <= 0) odds.BothDestroyed += chance;
+                else if (defenderLife <= 0) odds.DefenderDestroyed += chance;
+                else if (attackerLife <= 0) odds.AttackerDestroyed += chance;
+                else next[(attackerLife, defenderLife)] = (next.TryGetValue((attackerLife, defenderLife), out double sofar) ? sofar : 0) + chance;
+            }
+        }
+        odds.BrokenOff = alive.Values.Sum();
+        return odds;
+    }
+
+    /// <summary>
+    /// The odds of one attack on a base, city or mine: the chance it does any damage, and
+    /// the average and most it does when it does. Mirrors <see cref="AttackStructure"/>.
+    /// </summary>
+    public (double HitChance, double AverageDamage, int MostDamage) EstimateStructureAttack(Unit attacker, Structure structure)
+    {
+        int defense = (int)(structure.GetDefenseBonus() * (structure.Life / (double)structure.MaxLife));
+        int lead = attacker.Attack - defense;
+        int hits = 0, most = 0;
+        long total = 0;
+        for (int a = 1; a <= 100; a++)
+            for (int d = 1; d <= 100; d++)
+            {
+                int difference = a - d + lead;
+                if (difference <= 0) continue;
+                int damage = Math.Min(structure.Life, Math.Max(1, difference / 10));
+                hits++;
+                total += damage;
+                most = Math.Max(most, damage);
+            }
+        return (hits / 10000.0, hits == 0 ? 0 : total / (double)hits, most);
+    }
+
     public CombatResult CalculateCombat(Unit attacker, Unit defender, TilePosition attackerOriginalPosition)
     {
         var result = new CombatResult
@@ -1726,73 +1888,32 @@ public class Game
         };
 
         var random = new Random();
-        var defenderTile = Map.GetTile(defender.Position);
 
-        // Check if artillery is attacking from range
-        bool isArtilleryRangedAttack = false;
-        if (attacker is Artillery artillery)
-        {
-            // Chebyshev distance: adjacency is 8-directional everywhere else in the
-            // game, so a diagonal neighbor is a melee attack, not a ranged volley.
-            int distance = Math.Max(Math.Abs(attackerOriginalPosition.X - defender.Position.X),
-                                    Math.Abs(attackerOriginalPosition.Y - defender.Position.Y));
-            if (distance > 1)
-            {
-                isArtilleryRangedAttack = true;
-            }
-        }
-
-        // Ranged artillery always hits for this much damage, reduced by defensive terrain/structures.
-        const int artilleryBaseDamage = 2;
+        // Every number that shapes the fight comes from GetCombatTerms, which the odds
+        // preview (EstimateCombat) uses too, so what the player is shown beforehand is
+        // computed from exactly what is rolled against here.
+        CombatTerms terms = GetCombatTerms(attacker, defender, attackerOriginalPosition);
+        bool isArtilleryRangedAttack = terms.Ranged;
 
         while (attacker.Life > 0 && defender.Life > 0 && result.Rounds.Count < MaxRoundsPerAttack)
         {
             var round = new CombatRound();
 
-            // Calculate attacker's score
+            // Attacker's score
             int attackerRoll = random.Next(1, 101);
-            int attackerBonus = attacker.Attack * StatWeight;
-
-            // Veteran bonus
-            if (attacker.IsVeteran)
-                attackerBonus += 5;
-
-            // Type matchup bonuses for attacker
-            attackerBonus += GetAttackBonus(attacker, defender);
-
             round.AttackerRoll = attackerRoll;
-            round.AttackerScore = attackerRoll + attackerBonus - defender.Defense * StatWeight;
+            round.AttackerScore = attackerRoll + terms.AttackerOffset;
 
-            // Calculate defender's score
-            int defenderRoll = 0;
-            int defenderBonus = 0;
-
-            if (!isArtilleryRangedAttack && !defender.IsDisruptingSupply)
+            // Defender's score. Against a ranged artillery volley, or when it is a sapper
+            // disrupting a supply line, the defender does not roll or strike back.
+            if (terms.DefenderAnswers)
             {
-                defenderRoll = random.Next(1, 101);
-                defenderBonus = defender.Attack * StatWeight;
-
-                // Veteran bonus
-                if (defender.IsVeteran)
-                    defenderBonus += 5;
-
-                // Terrain bonus for defender
-                defenderBonus += GetTerrainDefenseBonus(defenderTile.Terrain);
-
-                // Structure defense bonus
-                if (defenderTile.Structure != null)
-                    defenderBonus += 10;
-
-                // Type matchup bonuses for defender (when counter-attacking)
-                defenderBonus += GetAttackBonus(defender, attacker);
-
+                int defenderRoll = random.Next(1, 101);
                 round.DefenderRoll = defenderRoll;
-                round.DefenderScore = defenderRoll + defenderBonus - attacker.Defense * StatWeight;
+                round.DefenderScore = defenderRoll + terms.DefenderOffset;
             }
             else
             {
-                // Ranged artillery always hits; the defender does not roll or
-                // counter-attack. Defensive terrain only reduces the damage dealt.
                 round.DefenderRoll = 0;
                 round.DefenderScore = 0;
             }
@@ -1802,14 +1923,7 @@ public class Game
             {
                 // Artillery always hits. Damage is reduced by defensive terrain and
                 // structures, but is never less than 1.
-                int damage = artilleryBaseDamage;
-                if (GetTerrainDefenseBonus(defenderTile.Terrain) > 0)
-                    damage--;
-                if (defenderTile.Structure != null)
-                    damage--;
-                damage = Math.Max(1, damage);
-
-                defender.Life = Math.Max(0, defender.Life - damage);
+                defender.Life = Math.Max(0, defender.Life - terms.RangedDamage);
                 round.AttackerWon = true;
                 round.Tie = false;
             }

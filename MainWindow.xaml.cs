@@ -153,6 +153,8 @@ namespace EmpireGame
             _slidingUnit = null;
             _slidingVisual = null;
             _hiddenUnits.Clear();
+            _oddsPopup = null;
+            _oddsTile = new TilePosition(-1, -1);
 
             aiController = new AIController(game);
 
@@ -1561,6 +1563,7 @@ namespace EmpireGame
 
         private void MapCanvas_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
+            HideAttackOdds();
             if (game.HasSurrendered || !IsHumanInputAllowed())
                 return;
 
@@ -1795,6 +1798,7 @@ namespace EmpireGame
 
         private void MapCanvas_MouseRightButtonDown(object sender, MouseButtonEventArgs e)
         {
+            HideAttackOdds();
             if (game.HasSurrendered || !IsHumanInputAllowed())
                 return;
 
@@ -1843,8 +1847,167 @@ namespace EmpireGame
             MoveUnit(selectedUnit, tilePos);
         }
 
+        // ───────── attack odds on hover ─────────
+        // With one of your units selected, pointing at something it could attack shows what
+        // the attack is likely to do, before you commit to it. The figures come from
+        // Game.EstimateCombat, which works from the same numbers the fight itself uses.
+
+        private FrameworkElement _oddsPopup;
+        private TilePosition _oddsTile = new TilePosition(-1, -1);
+
+        private void HideAttackOdds()
+        {
+            if (_oddsPopup != null)
+            {
+                EffectsLayer.Children.Remove(_oddsPopup);
+                _oddsPopup = null;
+            }
+            _oddsTile = new TilePosition(-1, -1);
+        }
+
+        private void MapCanvas_MouseLeave(object sender, MouseEventArgs e) => HideAttackOdds();
+
+        private void UpdateAttackOdds(TilePosition tile)
+        {
+            if (tile.Equals(_oddsTile))
+                return;
+            HideAttackOdds();
+            _oddsTile = tile;
+
+            Unit unit = selectedUnit;
+            if (unit == null || game.HasSurrendered || !IsHumanInputAllowed() || isSelectingBomberTarget) return;
+            if (unit.OwnerId != game.CurrentPlayer.PlayerId || unit.Position.X < 0 || unit.Attack <= 0) return;
+            if (!IsVisibleToHuman(tile)) return;
+
+            Tile target = game.Map.GetTile(tile);
+            int reach = Math.Max(Math.Abs(unit.Position.X - tile.X), Math.Abs(unit.Position.Y - tile.Y));
+            if (reach == 0) return;
+
+            // The same order of precedence MoveUnit applies when the tile is right-clicked
+            Unit enemyUnit = target.Units.FirstOrDefault(u => u.OwnerId != unit.OwnerId && !(u is Satellite));
+            bool enemyMine = target.Structure is Mine && target.Structure.OwnerId != unit.OwnerId && !(unit is Miner);
+            bool enemyStronghold = (target.Structure is Base || target.Structure is City)
+                                   && target.Structure.OwnerId != unit.OwnerId && target.Structure.Life > 0 && enemyUnit == null;
+
+            if (enemyMine || enemyStronghold)
+            {
+                if (reach > 1) return;
+                var (hitChance, average, most) = game.EstimateStructureAttack(unit, target.Structure);
+                string damage = hitChance <= 0 ? "cannot hurt it"
+                              : most <= 1 ? "1 damage on a hit"
+                              : $"about {average:0.#} damage on a hit (up to {most})";
+                ShowOddsPopup(tile, $"{unit.GetName()} \u2192 {target.Structure.GetName()}",
+                    $"Hit {hitChance:P0}  \u00b7  {damage}",
+                    $"{target.Structure.Life}/{target.Structure.MaxLife} life",
+                    hitChance, 0, 0, unit.MovementPoints <= 0 ? "No movement left this turn" : null);
+                return;
+            }
+
+            if (enemyUnit == null) return;
+            if (enemyUnit is Spy spy && !spy.IsRevealed) return;   // it looks like an ordinary unit; give nothing away
+
+            string blocked = null;
+            if (unit is Artillery artillery)
+            {
+                if (reach > 1)
+                {
+                    if (Math.Abs(unit.Position.X - tile.X) + Math.Abs(unit.Position.Y - tile.Y) > artillery.AttackRange) return;
+                    if (unit.MovementPoints < unit.MaxMovementPoints) blocked = "Artillery that has moved cannot fire at range";
+                }
+                else if (artillery.HasAttackedThisTurn) blocked = "Artillery attacks once per turn";
+            }
+            else if (reach > 1) return;
+
+            if (blocked == null && reach <= 1 && unit.MovementPoints < target.GetMovementCost(unit))
+                blocked = "Not enough movement left to attack";
+
+            Game.CombatOdds odds = game.EstimateCombat(unit, enemyUnit, unit.Position);
+            string perRound = odds.Ranged
+                ? $"Volley always hits for {odds.RangedDamage}"
+                : $"Win a round {odds.RoundWin:P0}";
+            string outcome = $"Destroy it {odds.DefenderDestroyed:P0}  \u00b7  Lose yours {odds.AttackerDestroyed + odds.BothDestroyed:P0}  \u00b7  Break off {odds.BrokenOff:P0}";
+            ShowOddsPopup(tile, $"{unit.GetName()} \u2192 {enemyUnit.GetName()}  ({enemyUnit.Life}/{enemyUnit.MaxLife})",
+                perRound, outcome, odds.DefenderDestroyed, odds.BrokenOff, odds.AttackerDestroyed + odds.BothDestroyed, blocked);
+        }
+
+        // A small card beside the target: title, two lines, and a bar split green / grey /
+        // red for "you win" / "undecided" / "you lose".
+        private void ShowOddsPopup(TilePosition tile, string title, string line1, string line2,
+                                   double good, double neutral, double bad, string warning)
+        {
+            const double barWidth = 190;
+            var panel = new StackPanel { Width = barWidth };
+            panel.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.Bold, Foreground = System.Windows.Media.Brushes.White, FontSize = 13 });
+            panel.Children.Add(new TextBlock { Text = line1, Foreground = System.Windows.Media.Brushes.White, FontSize = 12, Margin = new Thickness(0, 3, 0, 4) });
+
+            double rest = Math.Max(0, 1 - good - neutral - bad);
+            var bar = new StackPanel { Orientation = Orientation.Horizontal, Height = 8 };
+            void Segment(double share, byte r, byte g, byte b)
+            {
+                if (share > 0)
+                    bar.Children.Add(new Border { Width = barWidth * share, Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(r, g, b)) });
+            }
+            Segment(good, 70, 210, 100);
+            Segment(neutral + rest, 110, 122, 144);
+            Segment(bad, 235, 80, 70);
+            panel.Children.Add(new Border { Child = bar, CornerRadius = new CornerRadius(4), ClipToBounds = true });
+
+            panel.Children.Add(new TextBlock
+            {
+                Text = line2,
+                Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush"),
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 4, 0, 0)
+            });
+            if (warning != null)
+            {
+                panel.Children.Add(new TextBlock
+                {
+                    Text = warning,
+                    Foreground = (System.Windows.Media.Brush)FindResource("WarningBrush"),
+                    FontSize = 11,
+                    FontWeight = FontWeights.SemiBold,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 4, 0, 0)
+                });
+            }
+
+            var card = new Border
+            {
+                Child = panel,
+                Padding = new Thickness(10, 8, 10, 9),
+                CornerRadius = new CornerRadius(8),
+                Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(240, 18, 24, 38)),
+                BorderBrush = (System.Windows.Media.Brush)FindResource("BorderStrongBrush"),
+                BorderThickness = new Thickness(1),
+                IsHitTestVisible = false
+            };
+            card.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+
+            // Beside the target, on the side away from the attacking unit so the card does
+            // not sit on top of it; the other side if that would run off the map.
+            double rightSide = (tile.X + 1) * TILE_SIZE + 8;
+            double leftSide = tile.X * TILE_SIZE - 8 - card.DesiredSize.Width;
+            bool attackerIsToTheRight = selectedUnit != null && selectedUnit.Position.X > tile.X;
+            double left = attackerIsToTheRight ? leftSide : rightSide;
+            if (left < 0) left = rightSide;
+            else if (left + card.DesiredSize.Width > MapCanvas.Width) left = leftSide;
+            double top = Math.Min(Math.Max(0, tile.Y * TILE_SIZE - 6), Math.Max(0, MapCanvas.Height - card.DesiredSize.Height));
+            Canvas.SetLeft(card, Math.Max(0, left));
+            Canvas.SetTop(card, top);
+
+            EffectsLayer.Children.Add(card);
+            _oddsPopup = card;
+        }
+
         private void MapCanvas_MouseMove(object sender, MouseEventArgs e)
         {
+            Point hover = e.GetPosition(MapCanvas);
+            var hoverTile = new TilePosition((int)(hover.X / TILE_SIZE), (int)(hover.Y / TILE_SIZE));
+            if (game.Map.IsValidPosition(hoverTile)) UpdateAttackOdds(hoverTile);
+            else HideAttackOdds();
+
             if (!isSelectingBomberTarget || bomberForMission == null) return;
 
             Point pos = e.GetPosition(MapCanvas);
@@ -6559,6 +6722,17 @@ namespace EmpireGame
                     unit.IsVeteran = true;
                     unit.Life = Math.Max(1, unit.MaxLife - 1);
                     SelectUnit(unit);
+
+                    // An enemy beside it, and the odds card as if the mouse were over that enemy
+                    TilePosition beside = game.FindAdjacentEmptyTile(unit.Position, unit);
+                    if (beside.X >= 0)
+                    {
+                        var foe = new Tank { UnitId = game.NextUnitId(), OwnerId = 1, Position = beside };
+                        game.Players[1].Units.Add(foe);
+                        game.Map.GetTile(beside).Units.Add(foe);
+                        human.UpdateVision(game.Map);
+                        UpdateAttackOdds(beside);
+                    }
                 }
             }
             RenderMap();

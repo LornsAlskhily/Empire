@@ -34,6 +34,7 @@ namespace EmpireGame
             Section("AI carries troops across water", AiCrossing);
             Section("Combat odds and fight length", CombatOdds);
             Section("AI moves are recorded for replay", AiMoveRecording);
+            Section("Attack odds match real fights", OddsEstimate);
 
             report.AppendLine();
             report.AppendLine(failures == 0 ? "ALL CHECKS PASSED" : $"{failures} CHECK(S) FAILED");
@@ -350,6 +351,78 @@ namespace EmpireGame
             Check(everyChangeRecorded, "every unit that changed tile has a record");
             Check(everyChainUnbroken, "each unit's records run from where it started to where it ended, with no gap");
             Check(everyStepAdjacent, "every recorded step is to a neighbouring tile");
+        }
+
+        // The preview is only worth showing if it is right. For several matchups, fight the
+        // real thing thousands of times and compare how often each ending happens with what
+        // EstimateCombat said beforehand.
+        private static void OddsEstimate()
+        {
+            const int fights = 6000;
+            const double tolerance = 0.03;
+
+            void Compare(string what, Func<Game, (Unit attacker, Unit defender)> setup)
+            {
+                Game first = TwoIslands();
+                var (a0, d0) = setup(first);
+                int lifeA = a0.Life, lifeD = d0.Life;
+                bool veteranA = a0.IsVeteran, veteranD = d0.IsVeteran;
+                Game.CombatOdds odds = first.EstimateCombat(a0, d0, a0.Position);
+                Check(a0.Life == lifeA && d0.Life == lifeD && a0.IsVeteran == veteranA && d0.IsVeteran == veteranD,
+                    $"{what}: estimating changes nothing");
+                Check(Math.Abs(odds.DefenderDestroyed + odds.AttackerDestroyed + odds.BothDestroyed + odds.BrokenOff - 1) < 1e-9,
+                    $"{what}: the four endings add up to 100%");
+
+                int destroyed = 0, lost = 0, both = 0, brokenOff = 0;
+                for (int i = 0; i < fights; i++)
+                {
+                    Game game = TwoIslands();
+                    var (attacker, defender) = setup(game);
+                    game.CalculateCombat(attacker, defender, attacker.Position);
+                    if (attacker.Life <= 0 && defender.Life <= 0) both++;
+                    else if (defender.Life <= 0) destroyed++;
+                    else if (attacker.Life <= 0) lost++;
+                    else brokenOff++;
+                }
+
+                bool close = Math.Abs(destroyed / (double)fights - odds.DefenderDestroyed) <= tolerance
+                          && Math.Abs(lost / (double)fights - odds.AttackerDestroyed) <= tolerance
+                          && Math.Abs(both / (double)fights - odds.BothDestroyed) <= tolerance
+                          && Math.Abs(brokenOff / (double)fights - odds.BrokenOff) <= tolerance;
+                Check(close, $"{what}: predicted destroy {odds.DefenderDestroyed:P0} / lose {odds.AttackerDestroyed:P0} / break off {odds.BrokenOff:P0}; "
+                           + $"fought destroy {destroyed / (double)fights:P0} / lose {lost / (double)fights:P0} / break off {brokenOff / (double)fights:P0}");
+            }
+
+            Compare("Tank on Army", g => (Place(g, new Tank(), 0, 2, 2), Place(g, new Army(), 1, 3, 2)));
+            Compare("Army on Tank", g => (Place(g, new Army(), 0, 2, 2), Place(g, new Tank(), 1, 3, 2)));
+            Compare("Battleship on Battleship", g => (Place(g, new Battleship(), 0, 5, 2), Place(g, new Battleship(), 1, 6, 2)));
+            Compare("Veteran Tank on Army in a city", g =>
+            {
+                Unit tank = Place(g, new Tank(), 0, 2, 2);
+                tank.IsVeteran = true;
+                AddCity(g, 1, 3, 2);
+                return (tank, Place(g, new Army(), 1, 3, 2));
+            });
+            Compare("Artillery volley from three tiles", g => (Place(g, new Artillery(), 0, 0, 2), Place(g, new Army(), 1, 3, 2)));
+
+            // Structures: the estimate against repeated real attacks on a fresh city
+            Game cityGame = TwoIslands();
+            Structure city = AddCity(cityGame, 1, 3, 2);
+            Unit bomber = Place(cityGame, new Bomber(), 0, 2, 2);
+            var (hitChance, average, _) = cityGame.EstimateStructureAttack(bomber, city);
+            int hits = 0;
+            long damageTotal = 0;
+            for (int i = 0; i < fights; i++)
+            {
+                city.Life = city.MaxLife;
+                int before = city.Life;
+                cityGame.AttackStructure(bomber, city);
+                if (city.Life < before) { hits++; damageTotal += before - city.Life; }
+            }
+            double foughtHit = hits / (double)fights;
+            double foughtAverage = hits == 0 ? 0 : damageTotal / (double)hits;
+            Check(Math.Abs(foughtHit - hitChance) <= tolerance && Math.Abs(foughtAverage - average) <= 0.25,
+                $"Bomber on a full-strength city: predicted hit {hitChance:P0}, {average:0.0} damage; fought hit {foughtHit:P0}, {foughtAverage:0.0} damage");
         }
 
         private static bool IsStored(Player player, Unit unit) =>

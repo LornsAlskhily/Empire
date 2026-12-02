@@ -151,7 +151,8 @@
                 <Canvas x:Name="MapCanvas" Background="{StaticResource BgBrush}"
                        MouseLeftButtonDown="MapCanvas_MouseLeftButtonDown"
                        MouseRightButtonDown="MapCanvas_MouseRightButtonDown"
-                       MouseMove="MapCanvas_MouseMove"/>
+                       MouseMove="MapCanvas_MouseMove"
+                       MouseLeave="MapCanvas_MouseLeave"/>
             </ScrollViewer>
 
             <!-- AI Thinking Overlay -->
