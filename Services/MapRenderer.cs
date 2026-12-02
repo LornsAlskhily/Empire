@@ -738,6 +738,80 @@ namespace EmpireGame
             }
         }
 
+        private WriteableBitmap minimap;
+
+        /// <summary>
+        /// The whole map at two pixels a tile, as the viewer knows it: terrain in flat colour
+        /// (dimmed where explored but not in view, dark where never seen), and the units and
+        /// structures in view as dots in their owner's colour. The same bitmap is redrawn
+        /// and returned each time.
+        /// </summary>
+        public unsafe WriteableBitmap RenderMinimap(Player viewer)
+        {
+            const int scale = 2;
+            int width = game.Map.Width * scale, height = game.Map.Height * scale;
+            if (minimap == null)
+                minimap = new WriteableBitmap(width, height, 96, 96, PixelFormats.Bgr32, null);
+
+            minimap.Lock();
+            try
+            {
+                byte* buffer = (byte*)minimap.BackBuffer;
+                int stride = minimap.BackBufferStride;
+
+                for (int y = 0; y < game.Map.Height; y++)
+                    for (int x = 0; x < game.Map.Width; x++)
+                    {
+                        var position = new TilePosition(x, y);
+                        Tile tile = game.Map.GetTile(position);
+                        if (!viewer.FogOfWar.TryGetValue(position, out VisibilityLevel visibility))
+                            visibility = VisibilityLevel.Hidden;
+
+                        Color color;
+                        if (visibility == VisibilityLevel.Hidden)
+                        {
+                            color = Color.FromRgb(14, 17, 24);
+                        }
+                        else
+                        {
+                            color = GetTerrainColor(tile.Terrain);
+                            if (visibility == VisibilityLevel.Explored)
+                                color = Color.FromRgb((byte)(color.R / 2), (byte)(color.G / 2), (byte)(color.B / 2));
+                            else if (tile.Structure != null)
+                                color = GetPlayerColor(tile.Structure.OwnerId);
+                            else
+                            {
+                                foreach (Unit unit in tile.Units)
+                                {
+                                    if (unit is Satellite) continue;
+                                    // A disguised spy shows in the viewer's own colour, as it does on the map
+                                    color = GetPlayerColor(unit.OwnerId);
+                                    break;
+                                }
+                            }
+                        }
+
+                        for (int py = 0; py < scale; py++)
+                        {
+                            byte* pixel = buffer + (y * scale + py) * stride + x * scale * 4;
+                            for (int px = 0; px < scale; px++, pixel += 4)
+                            {
+                                pixel[0] = color.B;
+                                pixel[1] = color.G;
+                                pixel[2] = color.R;
+                                pixel[3] = 255;
+                            }
+                        }
+                    }
+            }
+            finally
+            {
+                minimap.AddDirtyRect(new Int32Rect(0, 0, width, height));
+                minimap.Unlock();
+            }
+            return minimap;
+        }
+
         /// <summary>
         /// The picture this renderer draws for a unit, already scaled for the current tile
         /// size, so a WPF element can show exactly what the map shows (used to slide a unit

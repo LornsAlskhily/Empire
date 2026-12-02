@@ -138,6 +138,8 @@
                     <StackPanel Grid.Column="1" Orientation="Horizontal">
                         <Button x:Name="ToggleGridButton" Content="Grid" Height="30" Padding="12,0" Margin="0,0,14,0"
                                 Click="ToggleGridButton_Click" ToolTip="Show or hide the tile grid"/>
+                        <Button x:Name="ToggleMinimapButton" Content="Map" Height="30" Padding="12,0" Margin="0,0,14,0"
+                                Click="ToggleMinimapButton_Click" ToolTip="Show or hide the minimap"/>
                         <Button x:Name="ZoomOutButton" Content="-" Width="30" Height="30" Click="ZoomOutButton_Click" Margin="0,0,5,0" Style="{StaticResource StepperButton}"/>
                         <TextBlock x:Name="ZoomLevelText" Text="32px" FontSize="14" Foreground="White" VerticalAlignment="Center" Margin="5,0"/>
                         <Button x:Name="ZoomInButton" Content="+" Width="30" Height="30" Click="ZoomInButton_Click" Margin="5,0,0,0" Style="{StaticResource StepperButton}"/>
@@ -147,13 +149,32 @@
             <!-- Map ScrollViewer -->
             <ScrollViewer x:Name="MapScrollViewer" Grid.Row="1" 
                          HorizontalScrollBarVisibility="Auto" 
-                         VerticalScrollBarVisibility="Auto">
+                         VerticalScrollBarVisibility="Auto"
+                         PreviewMouseWheel="MapScrollViewer_PreviewMouseWheel"
+                         PreviewMouseDown="MapScrollViewer_PreviewMouseDown"
+                         PreviewMouseMove="MapScrollViewer_PreviewMouseMove"
+                         PreviewMouseUp="MapScrollViewer_PreviewMouseUp"
+                         ScrollChanged="MapScrollViewer_ScrollChanged">
                 <Canvas x:Name="MapCanvas" Background="{StaticResource BgBrush}"
                        MouseLeftButtonDown="MapCanvas_MouseLeftButtonDown"
                        MouseRightButtonDown="MapCanvas_MouseRightButtonDown"
                        MouseMove="MapCanvas_MouseMove"
                        MouseLeave="MapCanvas_MouseLeave"/>
             </ScrollViewer>
+
+            <!-- Minimap: the whole map at a glance, a box for what is on screen, click or drag to go there -->
+            <Border x:Name="MinimapPanel" Grid.Row="1" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,28,28"
+                    Background="#E6101826" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1" CornerRadius="6" Padding="4">
+                <Grid x:Name="MinimapHost" Width="180" Height="180" Cursor="Hand" Background="Transparent"
+                      MouseLeftButtonDown="Minimap_MouseLeftButtonDown"
+                      MouseMove="Minimap_MouseMove"
+                      MouseLeftButtonUp="Minimap_MouseLeftButtonUp">
+                    <Image x:Name="MinimapImage" Stretch="Fill" RenderOptions.BitmapScalingMode="NearestNeighbor" IsHitTestVisible="False"/>
+                    <Canvas ClipToBounds="True" IsHitTestVisible="False">
+                        <Rectangle x:Name="MinimapViewport" Stroke="White" StrokeThickness="1.5" Fill="#22FFFFFF"/>
+                    </Canvas>
+                </Grid>
+            </Border>
 
             <!-- AI Thinking Overlay -->
             <Border Grid.Row="1" x:Name="AIThinkingPanel" Visibility="Collapsed" 

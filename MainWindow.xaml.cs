@@ -1432,6 +1432,164 @@ namespace EmpireGame
             _overlayLayer.Children.Clear();
             RenderMineOverlays(humanPlayer);
             RenderWaypointOverlay();
+            UpdateMinimap(humanPlayer);
+        }
+
+        // ───────── minimap ─────────
+
+        private bool showMinimap = true;
+        private bool _draggingMinimap;
+
+        private void UpdateMinimap(Player humanPlayer)
+        {
+            if (!showMinimap)
+                return;
+
+            // Longest side 180 px, the other in proportion
+            double longest = Math.Max(game.Map.Width, game.Map.Height);
+            MinimapHost.Width = 180.0 * game.Map.Width / longest;
+            MinimapHost.Height = 180.0 * game.Map.Height / longest;
+
+            MinimapImage.Source = mapRenderer.RenderMinimap(humanPlayer);
+            UpdateMinimapViewport();
+        }
+
+        // The white box: the part of the map that is on screen
+        private void UpdateMinimapViewport()
+        {
+            if (MapCanvas.Width <= 0 || MapCanvas.Height <= 0 || double.IsNaN(MapCanvas.Width))
+                return;
+
+            double scaleX = MinimapHost.Width / MapCanvas.Width, scaleY = MinimapHost.Height / MapCanvas.Height;
+            Canvas.SetLeft(MinimapViewport, MapScrollViewer.HorizontalOffset * scaleX);
+            Canvas.SetTop(MinimapViewport, MapScrollViewer.VerticalOffset * scaleY);
+            MinimapViewport.Width = Math.Min(MinimapHost.Width, MapScrollViewer.ViewportWidth * scaleX);
+            MinimapViewport.Height = Math.Min(MinimapHost.Height, MapScrollViewer.ViewportHeight * scaleY);
+        }
+
+        private void MapScrollViewer_ScrollChanged(object sender, ScrollChangedEventArgs e)
+        {
+            if (game != null)
+                UpdateMinimapViewport();
+        }
+
+        private void ToggleMinimapButton_Click(object sender, RoutedEventArgs e)
+        {
+            showMinimap = !showMinimap;
+            MinimapPanel.Visibility = showMinimap ? Visibility.Visible : Visibility.Collapsed;
+            if (showMinimap)
+                UpdateMinimap(game.Players[0]);
+        }
+
+        // Centre the view on the point of the minimap under the mouse
+        private void GoToMinimapPoint(Point point)
+        {
+            double x = point.X / MinimapHost.Width * MapCanvas.Width;
+            double y = point.Y / MinimapHost.Height * MapCanvas.Height;
+            MapScrollViewer.ScrollToHorizontalOffset(Math.Max(0, x - MapScrollViewer.ViewportWidth / 2));
+            MapScrollViewer.ScrollToVerticalOffset(Math.Max(0, y - MapScrollViewer.ViewportHeight / 2));
+        }
+
+        private void Minimap_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            _draggingMinimap = true;
+            MinimapHost.CaptureMouse();
+            GoToMinimapPoint(e.GetPosition(MinimapHost));
+            e.Handled = true;
+        }
+
+        private void Minimap_MouseMove(object sender, MouseEventArgs e)
+        {
+            if (_draggingMinimap)
+                GoToMinimapPoint(e.GetPosition(MinimapHost));
+        }
+
+        private void Minimap_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        {
+            _draggingMinimap = false;
+            MinimapHost.ReleaseMouseCapture();
+        }
+
+        // ───────── zooming and panning ─────────
+
+        /// <summary>
+        /// Changes the tile size and keeps the map point under <paramref name="anchor"/> (a
+        /// point in the viewport; its centre when null) exactly where it was. Zooming used
+        /// to leave the scroll position alone, which threw the view somewhere else.
+        /// </summary>
+        private void SetZoom(int tileSize, Point? anchor = null)
+        {
+            tileSize = Math.Max(MIN_TILE_SIZE, Math.Min(MAX_TILE_SIZE, tileSize));
+            if (tileSize == TILE_SIZE)
+                return;
+
+            // Elements above the map are placed in pixels of the old size; do not zoom
+            // while something is sliding or being replayed.
+            if (_unitMoveAnimating || _autoOrdersRunning || _aiReplayRunning)
+                return;
+
+            Point at = anchor ?? new Point(MapScrollViewer.ViewportWidth / 2, MapScrollViewer.ViewportHeight / 2);
+            double tileX = (MapScrollViewer.HorizontalOffset + at.X) / TILE_SIZE;
+            double tileY = (MapScrollViewer.VerticalOffset + at.Y) / TILE_SIZE;
+
+            HideAttackOdds();
+            ClearReticle();
+            TILE_SIZE = tileSize;
+            RecreateMapRenderer();
+            RenderMap();
+
+            MapScrollViewer.UpdateLayout();   // the canvas has its new size; offsets can now reach it
+            MapScrollViewer.ScrollToHorizontalOffset(Math.Max(0, tileX * TILE_SIZE - at.X));
+            MapScrollViewer.ScrollToVerticalOffset(Math.Max(0, tileY * TILE_SIZE - at.Y));
+            UpdateZoomDisplay();
+        }
+
+        private void MapScrollViewer_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+        {
+            SetZoom(TILE_SIZE + (e.Delta > 0 ? 8 : -8), e.GetPosition(MapScrollViewer));
+            e.Handled = true;   // the wheel zooms; it no longer scrolls the map vertically
+        }
+
+        private bool _panning;
+        private Point _panStart;
+        private double _panStartX, _panStartY;
+
+        private void MapScrollViewer_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ChangedButton != MouseButton.Middle)
+                return;
+            _panning = true;
+            _panStart = e.GetPosition(MapScrollViewer);
+            _panStartX = MapScrollViewer.HorizontalOffset;
+            _panStartY = MapScrollViewer.VerticalOffset;
+            MapScrollViewer.CaptureMouse();
+            MapScrollViewer.Cursor = Cursors.ScrollAll;
+            e.Handled = true;
+        }
+
+        private void MapScrollViewer_PreviewMouseMove(object sender, MouseEventArgs e)
+        {
+            if (!_panning)
+                return;
+            Point now = e.GetPosition(MapScrollViewer);
+            MapScrollViewer.ScrollToHorizontalOffset(_panStartX - (now.X - _panStart.X));
+            MapScrollViewer.ScrollToVerticalOffset(_panStartY - (now.Y - _panStart.Y));
+        }
+
+        private void MapScrollViewer_PreviewMouseUp(object sender, MouseButtonEventArgs e)
+        {
+            if (!_panning || e.ChangedButton != MouseButton.Middle)
+                return;
+            _panning = false;
+            MapScrollViewer.ReleaseMouseCapture();
+            MapScrollViewer.Cursor = null;
+            e.Handled = true;
+        }
+
+        private void ScrollMapByTiles(int dx, int dy)
+        {
+            MapScrollViewer.ScrollToHorizontalOffset(MapScrollViewer.HorizontalOffset + dx * TILE_SIZE);
+            MapScrollViewer.ScrollToVerticalOffset(MapScrollViewer.VerticalOffset + dy * TILE_SIZE);
         }
 
         // The tile grid is shown by default; toggled by ToggleGridButton.
@@ -6121,18 +6279,14 @@ namespace EmpireGame
             {
                 ZoomOut();
             }
+            // Arrow keys scroll the map three tiles at a time
+            else if (e.Key == Key.Left) { ScrollMapByTiles(-3, 0); e.Handled = true; }
+            else if (e.Key == Key.Right) { ScrollMapByTiles(3, 0); e.Handled = true; }
+            else if (e.Key == Key.Up) { ScrollMapByTiles(0, -3); e.Handled = true; }
+            else if (e.Key == Key.Down) { ScrollMapByTiles(0, 3); e.Handled = true; }
         }
 
-        private void ZoomIn()
-        {
-            if (TILE_SIZE < MAX_TILE_SIZE)
-            {
-                TILE_SIZE += 8;  // Increase by 8 pixels
-                RecreateMapRenderer();
-                RenderMap();
-                AddMessage($"Zoom: {TILE_SIZE}x{TILE_SIZE}", MessageType.Info);
-            }
-        }
+        private void ZoomIn() => SetZoom(TILE_SIZE + 8);
 
         private void DebugCommandInput_KeyDown(object sender, KeyEventArgs e)
         {
@@ -6422,16 +6576,7 @@ namespace EmpireGame
             await tcs.Task;
         }
 
-        private void ZoomOut()
-        {
-            if (TILE_SIZE > MIN_TILE_SIZE)
-            {
-                TILE_SIZE -= 8;  // Decrease by 8 pixels
-                RecreateMapRenderer();
-                RenderMap();
-                AddMessage($"Zoom: {TILE_SIZE}x{TILE_SIZE}", MessageType.Info);
-            }
-        }
+        private void ZoomOut() => SetZoom(TILE_SIZE - 8);
 
         private void RecreateMapRenderer()
         {
