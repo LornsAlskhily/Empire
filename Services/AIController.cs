@@ -93,13 +93,55 @@ namespace EmpireGame
                 default:                     priority = new[] { "industry", "housing", "mil1" }; break;
             }
 
+            // One purchase per structure per turn, in priority order. While a one-time upgrade
+            // on the list is still to come, the structure saves for it and does not conscript.
+            // Before this, an Aggressive player conscripted every time a structure reached 14
+            // populace and so never reached the 21 or 46 its real upgrades needed: it bought
+            // nothing else all game.
             foreach (var s in ai.Structures.ToList())
             {
                 if (!(s is Base || s is City)) continue;
+                bool saving = false;
                 foreach (var key in priority)
+                {
+                    if (key == "repair")
+                    {
+                        if (TryBuyUpgrade(key, s, ai)) break;
+                        continue;
+                    }
+                    if (key == "conscript")
+                    {
+                        if (!saving && TryBuyUpgrade(key, s, ai)) break;
+                        continue;
+                    }
+                    if (HasUpgrade(key, s, ai)) continue;
                     if (TryBuyUpgrade(key, s, ai)) break;
+                    if (CouldBuyLater(key, ai)) saving = true;
+                }
             }
         }
+
+        private static bool HasUpgrade(string key, Structure s, Player ai) => key switch
+        {
+            "industry" => s.HasIndustry,
+            "fortify" => s.HasFortifications,
+            "watchtower" => s.HasWatchtower,
+            "housing" => s.HasHousing,
+            "treasury" => s.HasTreasury,
+            "mil1" => ai.HasMilitary1,
+            "mil2" => ai.HasMilitary2,
+            "hightech" => ai.HasHighTechnology,
+            _ => false
+        };
+
+        // An upgrade whose other requirement is missing (steel, oil, Military I) is not
+        // worth holding populace back for.
+        private static bool CouldBuyLater(string key, Player ai) => key switch
+        {
+            "mil2" => ai.HasMilitary1 && ai.GetResource(ResourceType.Steel) >= CivicUpgrades.SteelCostMilitary2,
+            "hightech" => ai.GetResource(ResourceType.Oil) >= CivicUpgrades.OilCostHighTechnology,
+            _ => true
+        };
 
         private bool TryBuyUpgrade(string key, Structure s, Player ai)
         {
@@ -116,7 +158,7 @@ namespace EmpireGame
                 case "hightech":   return s.Population >= CivicUpgrades.CostHighTechnology + buffer &&
                                           ai.GetResource(ResourceType.Oil) >= CivicUpgrades.OilCostHighTechnology &&
                                           CivicUpgrades.BuyHighTechnology(ai, s);
-                case "repair":     return s.Life < s.MaxLife && s.Population >= CivicUpgrades.CostRepair + buffer && CivicUpgrades.Repair(s);
+                case "repair":     return s.Population >= CivicUpgrades.CostRepair + buffer && CivicUpgrades.Repair(s, game.TurnNumber);
                 case "conscript":  return s.Population >= CivicUpgrades.CostConscript  + buffer && CivicUpgrades.Conscript(game, ai, s) != null;
                 default: return false;
             }

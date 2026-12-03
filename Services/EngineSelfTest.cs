@@ -44,6 +44,8 @@ namespace EmpireGame
             Section("Submarines: diving, air and detection", SubmarineRules);
             Section("Patrol boats in deep water", PatrolBoatDeepWater);
             Section("Next Unit leaves units on a route until last", RoutedUnitsComeLast);
+            Section("Civic upgrades do what they say, and no more", CivicUpgradeEffects);
+            Section("The AI buys civic upgrades", AiCivicUpgrades);
             Section("A map seed gives the same map again", SeededMaps);
             Section("Save and load", SaveRoundTrip);
 
@@ -739,6 +741,120 @@ namespace EmpireGame
             routed.MovementPoints = 0;
             free.SkipThisTurn();
             Check(game.UnitsToVisit(me).Count == 0, "a unit with no movement at all is never offered, and neither is one asleep");
+        }
+
+        private static void CivicUpgradeEffects()
+        {
+            // Industry: +12.5%. One unit is rarely quicker; a queue is.
+            int RoundsForTanks(bool industry)
+            {
+                Game game = TwoIslands();
+                var city = (City)AddCity(game, 0, 1, 2);
+                AddCity(game, 1, 10, 2);
+                city.Population = 100;
+                if (industry) CivicUpgrades.BuyIndustry(city);
+                for (int i = 0; i < 5; i++) city.ProductionQueue.Enqueue(new UnitProductionOrder(typeof(Tank), "Tank"));
+                game.Players[0].AddResource(ResourceType.Gold, 100);
+                game.Players[0].AddResource(ResourceType.Steel, 100);
+                int rounds = 0;
+                while (city.MotorPool.Count < 5 && rounds < 40) { Round(game); rounds++; }
+                return rounds;
+            }
+            int plain = RoundsForTanks(false), boosted = RoundsForTanks(true);
+            Check(boosted < plain && boosted >= plain * 0.8, $"Industry: five Tanks take {boosted} rounds instead of {plain} (faster, by no more than a fifth)");
+
+            Game g = TwoIslands();
+            Player me = g.Players[0];
+            var home = (City)AddCity(g, 0, 1, 2);
+            AddCity(g, 1, 10, 2);
+            home.Population = 200;
+
+            int life = home.MaxLife, sight = home.VisionRange;
+            CivicUpgrades.BuyFortify(home);
+            CivicUpgrades.BuyWatchtower(home);
+            Check(home.MaxLife == life + 5 && home.VisionRange == sight + 1, "Fortify adds 5 life and Watchtower 1 tile of sight");
+
+            double gold = me.GetResourceIncome(g.Map)[ResourceType.Gold];
+            CivicUpgrades.BuyTreasury(home);
+            Check(me.GetResourceIncome(g.Map)[ResourceType.Gold] == gold + 1, "Treasury adds 1 gold a round");
+            Check(!CivicUpgrades.BuyTreasury(home) && !CivicUpgrades.BuyFortify(home), "an upgrade cannot be bought twice at one structure");
+
+            // Housing has to pay for itself in a reasonable time
+            Game a = TwoIslands(), b = TwoIslands();
+            var without = (City)AddCity(a, 0, 1, 2); AddCity(a, 1, 10, 2);
+            var with = (City)AddCity(b, 0, 1, 2); AddCity(b, 1, 10, 2);
+            without.Population = with.Population = 40;
+            CivicUpgrades.BuyHousing(with);
+            int even = 0;
+            while (with.Population < without.Population && even < 200) { Round(a); Round(b); even++; }
+            Check(even > 0 && even <= 30, $"Housing has paid for itself after {even} rounds (it was 60)");
+
+            // Military I and II
+            var army = Place(g, new Army(), 0, 2, 2);
+            var tank = Place(g, new Tank(), 0, 2, 3);
+            me.AddResource(ResourceType.Steel, 20);
+            Check(!CivicUpgrades.BuyMilitary2(me, home), "Military II needs Military I first");
+            CivicUpgrades.BuyMilitary1(me, home);
+            CivicUpgrades.BuyMilitary2(me, home);
+            Army drafted = CivicUpgrades.Conscript(g, me, home);
+            Check(army.MaxLife == 3 && tank.MaxLife == 3 && drafted != null && drafted.MaxLife == 3 && new Army().MaxLife == 2,
+                "Military I and II give existing and new Armies and Tanks one more life, and nothing else");
+            Check(drafted.MovementPoints == 0, "a conscript cannot move on the round it is raised");
+
+            // Nothing takes the last of the populace
+            home.Population = CivicUpgrades.CostConscript;
+            Check(CivicUpgrades.Conscript(g, me, home) == null && home.Population == CivicUpgrades.CostConscript, "no purchase may take a structure below 1 populace");
+
+            // Repair
+            home.Population = 100;
+            home.Life = 10;
+            home.LastAttackedTurn = g.TurnNumber;
+            Check(!CivicUpgrades.Repair(home, g.TurnNumber) && home.Life == 10 && home.Population == 100, "Repair is refused while the structure is under attack, and costs nothing");
+            Check(!CivicUpgrades.Repair(home, g.TurnNumber + 1), "and on the round after the hit");
+            Check(CivicUpgrades.Repair(home, g.TurnNumber + 2) && home.Life == 10 + CivicUpgrades.RepairAmount,
+                $"after that it restores {CivicUpgrades.RepairAmount} life, not all of it");
+            home.Life = home.MaxLife - 3;
+            CivicUpgrades.Repair(home, g.TurnNumber + 2);
+            Check(home.Life == home.MaxLife, "and never past full");
+        }
+
+        private static void AiCivicUpgrades()
+        {
+            (Game game, Player ai, City city) Setup(AIPlaystyle style, double populace)
+            {
+                Game game = TwoIslands();
+                AddCity(game, 0, 1, 2);
+                var city = (City)AddCity(game, 1, 10, 2);
+                city.Population = populace;
+                Player ai = game.Players[1];
+                ai.Personality = new AIPersonality("Test", style);
+                foreach (Player p in game.Players) p.UpdateVision(game.Map);
+                game.CurrentPlayerIndex = 1;
+                new AIController(game).ExecuteAITurn(ai);
+                return (game, ai, city);
+            }
+
+            var saving = Setup(AIPlaystyle.Aggressive, 16);
+            Check(saving.ai.Units.Count == 0 && saving.city.Population >= 12,
+                "an Aggressive player short of its first upgrade saves its populace (it used to conscript it all away)");
+
+            var rich = Setup(AIPlaystyle.Aggressive, 60);
+            Check(rich.ai.HasMilitary1, "with enough populace it buys Military I");
+
+            var builder = Setup(AIPlaystyle.Buildup, 60);
+            Check(builder.city.HasHousing, "a Buildup player buys Housing");
+
+            var defender = Setup(AIPlaystyle.Defensive, 60);
+            Check(defender.city.HasFortifications, "a Defensive player fortifies");
+
+            var done = Setup(AIPlaystyle.Aggressive, 30);
+            done.ai.HasMilitary1 = done.ai.HasMilitary2 = true;
+            done.city.HasIndustry = true;
+            done.city.Population = 30;
+            int before = done.ai.Units.Count;
+            done.game.CurrentPlayerIndex = 1;
+            new AIController(done.game).ExecuteAITurn(done.ai);
+            Check(done.ai.Units.Count > before, "once it has its upgrades it spends spare populace on conscripts");
         }
 
         // ───────────────────────── map seed, save and load ─────────────────────────

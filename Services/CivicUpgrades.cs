@@ -4,10 +4,20 @@ using System;
 // UI (MainWindow) and the AI (AIController) so costs/effects never drift.
 public static class CivicUpgrades
 {
-    public const int CostIndustry = 15, CostFortify = 15, CostWatchtower = 12, CostHousing = 30,
+    // Housing was 30 for +0.5 populace a turn: sixty rounds before it had paid for itself,
+    // so for most of a game buying it left the structure with fewer people, not more. At 15
+    // it breaks even after thirty rounds.
+    public const int CostIndustry = 15, CostFortify = 15, CostWatchtower = 12, CostHousing = 15,
                      CostTreasury = 30, CostMilitary1 = 40, CostMilitary2 = 40, CostConscript = 8,
                      CostRepair = 12, SteelCostMilitary2 = 10,
                      CostHighTechnology = 50, OilCostHighTechnology = 3;
+
+    /// <summary>
+    /// Life one Repair restores. It used to restore everything at once: sixty life on a
+    /// city, which heals one a round by itself, and could be bought in the middle of a
+    /// siege, so a structure with people to spare could not be worn down.
+    /// </summary>
+    public const int RepairAmount = 20;
 
     // Spend populace if it can stay >= 1.
     private static bool SpendPop(Structure s, int cost)
@@ -83,10 +93,17 @@ public static class CivicUpgrades
         return true;
     }
 
-    public static bool Repair(Structure s)
+    /// <summary>
+    /// A damaged structure can be repaired once it is no longer under fire: the same
+    /// "not attacked this round or last" rule its natural healing follows.
+    /// </summary>
+    public static bool CanRepair(Structure s, int currentTurn) =>
+        s.Life < s.MaxLife && currentTurn - s.LastAttackedTurn > 1;
+
+    public static bool Repair(Structure s, int currentTurn)
     {
-        if (s.Life >= s.MaxLife || !SpendPop(s, CostRepair)) return false;
-        s.Life = s.MaxLife;
+        if (!CanRepair(s, currentTurn) || !SpendPop(s, CostRepair)) return false;
+        s.Heal(RepairAmount);
         return true;
     }
 

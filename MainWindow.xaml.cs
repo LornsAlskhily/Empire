@@ -7343,7 +7343,10 @@ namespace EmpireGame
             UpgConscriptButton.IsEnabled = own && (pop - CostConscript >= 1);
 
             UpgRepairButton.Content = MakeUpgradeContent("Repair", s.Life >= s.MaxLife, ("People", CostRepair));
-            UpgRepairButton.IsEnabled = own && s.Life < s.MaxLife && (pop - CostRepair >= 1);
+            UpgRepairButton.IsEnabled = own && CivicUpgrades.CanRepair(s, game.TurnNumber) && (pop - CostRepair >= 1);
+            UpgRepairButton.ToolTip = s.Life >= s.MaxLife ? "Not damaged"
+                : !CivicUpgrades.CanRepair(s, game.TurnNumber) ? "Under attack: repairs can be made a round after the last hit"
+                : $"Restores up to {CivicUpgrades.RepairAmount} life for {CostRepair} populace";
         }
 
         /// <summary>
@@ -7540,8 +7543,12 @@ namespace EmpireGame
 
         private void UpgRepair_Click(object sender, RoutedEventArgs e)
         {
-            if (selectedStructure != null && CivicUpgrades.Repair(selectedStructure))
-            { AddMessage("🔧 Structure fully repaired.", MessageType.Success); AfterUpgrade(); }
+            if (selectedStructure == null) return;
+            int before = selectedStructure.Life;
+            if (CivicUpgrades.Repair(selectedStructure, game.TurnNumber))
+            { AddMessage($"🔧 Repairs made: +{selectedStructure.Life - before} life ({selectedStructure.Life}/{selectedStructure.MaxLife}).", MessageType.Success); AfterUpgrade(); }
+            else if (selectedStructure.Life < selectedStructure.MaxLife && !CivicUpgrades.CanRepair(selectedStructure, game.TurnNumber))
+                AddMessage("Repairs cannot be made while the structure is under attack. Wait a round after the last hit.", MessageType.Warning);
         }
 
         private void BuildMineButton_Click(object sender, RoutedEventArgs e)
