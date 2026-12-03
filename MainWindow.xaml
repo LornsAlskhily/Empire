@@ -311,6 +311,8 @@
                                     Height="24" Padding="8,0" Margin="8,0,0,0" FontSize="11"
                                     ToolTip="Drop this unit's planned route"/>
                         </StackPanel>
+                        <TextBlock x:Name="RouteHoldText" Visibility="Collapsed" Foreground="Orange" FontSize="11" TextWrapping="Wrap"
+                                   TextAlignment="Center" HorizontalAlignment="Center" Margin="0,0,0,5"/>
 
                         <!-- Circular Action Control Container -->
                         <Canvas x:Name="CircularControlCanvas" Width="200" Height="200" HorizontalAlignment="Center" Margin="0,10,0,10">

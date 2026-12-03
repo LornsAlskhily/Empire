@@ -86,7 +86,18 @@ public class Game
             {
                 if (unit is AirUnit airUnit)
                 {
+                    bool flying = airUnit.IsInAir;
                     airUnit.ConsumeFuel();
+
+                    // An aircraft that ran dry used to vanish from the map with no word of it
+                    if (flying && !player.IsAI)
+                    {
+                        string where = airUnit.Position.X >= 0 ? $" at ({airUnit.Position.X},{airUnit.Position.Y})" : " on its mission";
+                        if (airUnit.Life <= 0)
+                            ProductionMessages.Enqueue($"💀 {airUnit.GetName()}{where} ran out of fuel and crashed.");
+                        else if (airUnit.Fuel == 1)
+                            ProductionMessages.Enqueue($"⚠ {airUnit.GetName()}{where} has fuel for this round only. Land it now or it is lost.");
+                    }
                 }
 
                 if (unit is Submarine submarine)
@@ -1305,9 +1316,9 @@ public class Game
                 }
 
                 bool isDestination = order.CurrentPath[order.PathIndex].Equals(order.Destination);
-                bool occupied = nextTile.Units.Any(u => u.OwnerId == order.Unit.OwnerId && u.UnitId != order.Unit.UnitId);
+                bool occupied = TileIsFullFor(order.Unit, nextTile);
 
-                if (occupied && !isDestination)
+                if (occupied)
                 {
                     order.PathIndex = order.CurrentPath.Count;
                     break;
@@ -1365,6 +1376,27 @@ public class Game
         if (order.PatrolWaypoints.Count == 0)
             return (false, false);
 
+        // An aircraft does not fly its patrol until the tanks are dry. When it has only
+        // enough fuel left to reach the nearest base or city with a round to spare, it
+        // goes there, refuels, and picks the patrol up again.
+        if (order.Unit is AirUnit thirsty && !order.RefuelDetour)
+        {
+            Structure haven = NearestRefuelPoint(thirsty, owner);
+            if (haven != null)
+            {
+                int distance = Math.Max(Math.Abs(thirsty.Position.X - haven.Position.X), Math.Abs(thirsty.Position.Y - haven.Position.Y));
+                int roundsHome = (int)Math.Ceiling(distance / thirsty.MaxMovementPoints);
+                if (distance > 0 && thirsty.Fuel <= roundsHome + 1)
+                {
+                    order.RefuelDetour = true;
+                    order.CurrentPath = Map.FindPath(thirsty.Position, haven.Position, thirsty);
+                    order.PathIndex = 1;
+                    if (!owner.IsAI)
+                        ProductionMessages.Enqueue($"⛽ {thirsty.GetName()} on patrol is low on fuel and is making for {haven.GetName()} to refuel.");
+                }
+            }
+        }
+
         // Main movement loop - continue until out of movement points
         while (order.Unit.MovementPoints >= 0.5)
         {
@@ -1391,7 +1423,7 @@ public class Game
 
                 if (cost <= order.Unit.MovementPoints)
                 {
-                    bool occupied = nextTile.Units.Any(u => u.OwnerId == order.Unit.OwnerId && u.UnitId != order.Unit.UnitId);
+                    bool occupied = TileIsFullFor(order.Unit, nextTile);
 
                     if (occupied)
                     {
@@ -1420,11 +1452,25 @@ public class Game
                         await renderCallback();
                     }
 
-                    if (HasEnemyInVision(order.Unit, owner))
+                    // An aircraft making for fuel does not stop to report a sighting
+                    if (!order.RefuelDetour && HasEnemyInVision(order.Unit, owner))
                     {
                         enemySpotted = true;
                         order.Unit.WakeUp();
                         return (false, enemySpotted);
+                    }
+
+                    // The end of a refuelling detour
+                    if (order.RefuelDetour && order.PathIndex >= order.CurrentPath.Count)
+                    {
+                        order.RefuelDetour = false;
+                        Tile havenTile = Map.GetTile(order.Unit.Position);
+                        if (order.Unit is AirUnit refuelling && havenTile.Structure != null && havenTile.Structure.OwnerId == refuelling.OwnerId
+                            && (havenTile.Structure is Base || havenTile.Structure is City))
+                            HandleAircraftPatrolRefuel(refuelling, havenTile.Structure);
+                        order.CurrentPath.Clear();
+                        order.PathIndex = 0;
+                        break;
                     }
 
                     // Check if we've reached the current waypoint
@@ -1449,6 +1495,7 @@ public class Game
                                     // Airport full, can't continue patrol
                                     return (false, false);
                                 }
+                                order.RefuelDetour = false;
 
                                 // Aircraft has been refueled and is back on the map
                                 // Update the position since it was moved during land/takeoff
@@ -1488,76 +1535,34 @@ public class Game
         return (true, enemySpotted);
     }
 
+    // Where an aircraft can take on fuel: the nearest of its owner's bases and cities, by
+    // straight flight.
+    private Structure NearestRefuelPoint(AirUnit aircraft, Player owner) =>
+        owner.Structures.Where(st => st is Base || st is City)
+             .OrderBy(st => Math.Max(Math.Abs(st.Position.X - aircraft.Position.X), Math.Abs(st.Position.Y - aircraft.Position.Y)))
+             .FirstOrDefault();
+
+    // A patrolling aircraft that reaches one of its owner's bases or cities touches down,
+    // refuels and goes straight up again. It is never put away, so it needs no room in the
+    // hangar: this used to refuse when the airport was full, which ended the patrol
+    // without a word and left the aircraft circling until its fuel ran out.
     private bool HandleAircraftPatrolRefuel(AirUnit airUnit, Structure structure)
     {
-        // Remove from current tile
-        var currentTile = Map.GetTile(airUnit.Position);
-        currentTile.Units.Remove(airUnit);
+        airUnit.Fuel = airUnit.MaxFuel;
 
-        // Land at the structure
-        if (structure is Base baseStructure)
+        // Back into the air beside the structure, when there is a free tile there
+        if (airUnit.Position.Equals(structure.Position))
         {
-            if (baseStructure.Airport.Count >= Base.MAX_AIRPORT_CAPACITY)
+            TilePosition beside = FindAdjacentEmptyTileForTakeoff(structure.Position);
+            if (beside.X != -1)
             {
-                // Airport full - put unit back and cancel patrol
-                currentTile.Units.Add(airUnit);
-                return false;
-            }
-
-            baseStructure.Airport.Add(airUnit);
-            airUnit.HomeBaseId = baseStructure.StructureId;
-            airUnit.Fuel = airUnit.MaxFuel; // Refuel
-
-            // Immediately take off again
-            var adjacentPos = FindAdjacentEmptyTileForTakeoff(baseStructure.Position);
-            if (adjacentPos.X != -1)
-            {
-                baseStructure.Airport.Remove(airUnit);
-                airUnit.Position = adjacentPos;
-                airUnit.HomeBaseId = -1;
-
-                var newTile = Map.GetTile(adjacentPos);
-                newTile.Units.Add(airUnit);
-
-                return true;
-            }
-            else
-            {
-                // No space to take off - remove from patrol
-                return false;
+                Map.GetTile(airUnit.Position).Units.Remove(airUnit);
+                airUnit.Position = beside;
+                Map.GetTile(beside).Units.Add(airUnit);
             }
         }
-        else if (structure is City city)
-        {
-            if (city.Airport.Count >= City.MAX_AIRPORT_CAPACITY)
-            {
-                currentTile.Units.Add(airUnit);
-                return false;
-            }
-
-            city.Airport.Add(airUnit);
-            airUnit.HomeBaseId = city.StructureId;
-            airUnit.Fuel = airUnit.MaxFuel; // Refuel
-
-            var adjacentPos = FindAdjacentEmptyTileForTakeoff(city.Position);
-            if (adjacentPos.X != -1)
-            {
-                city.Airport.Remove(airUnit);
-                airUnit.Position = adjacentPos;
-                airUnit.HomeBaseId = -1;
-
-                var newTile = Map.GetTile(adjacentPos);
-                newTile.Units.Add(airUnit);
-
-                return true;
-            }
-            else
-            {
-                return false;
-            }
-        }
-
-        return false;
+        airUnit.HomeBaseId = -1;
+        return true;
     }
 
     private TilePosition FindAdjacentEmptyTileForTakeoff(TilePosition centerPos)
@@ -2489,6 +2494,40 @@ public class Game
 
     // Recompute every mine's supply path + connectivity, and auto-stop any disrupting sapper
     // that is no longer sitting on an enemy supply line.
+    /// <summary>How many of one player's units may share a tile. Satellites, in orbit, are not counted.</summary>
+    public const int MaxUnitsPerTile = 3;
+
+    // Whether a tile has no room for one more of the mover's side. A unit moved by hand
+    // may join up to two others; a unit on a route or patrol was stopped by ANY friendly
+    // unit on the tile ahead - including a satellite passing over it - and so sat with
+    // movement it could not use while the route was perfectly passable.
+    private static bool TileIsFullFor(Unit mover, Tile tile) =>
+        tile.Units.Count(u => u.OwnerId == mover.OwnerId && !ReferenceEquals(u, mover) && !(u is Satellite)) >= MaxUnitsPerTile;
+
+    /// <summary>
+    /// Why a unit on a waypoint route has stopped short this turn with movement left, in
+    /// words for the player; null when it has not, or has no such route.
+    /// </summary>
+    public string RouteHoldReason(Unit unit)
+    {
+        AutomaticOrder order = AutomaticOrdersQueue.FirstOrDefault(o =>
+            ReferenceEquals(o.Unit, unit) && (o.OrderType == AutomaticOrderType.MoveTo || o.OrderType == AutomaticOrderType.ReturnToBase));
+        if (order == null || unit.Position.X < 0 || unit.MovementPoints <= 0) return null;
+
+        List<TilePosition> path = Map.FindPath(unit.Position, order.Destination, unit);
+        if (path.Count < 2) return "No way through to the destination from here.";
+
+        Tile next = Map.GetTile(path[1]);
+        double cost = next.GetMovementCost(unit);
+        if (cost > unit.MovementPoints)
+            return $"Next tile is {next.Terrain}: costs {cost:0.#} movement, {unit.MovementPoints:0.#} left. It moves on next turn.";
+        if (TileIsFullFor(unit, next))
+            return $"Waiting: the tile ahead already holds {MaxUnitsPerTile} of your units.";
+        if (next.Units.Any(u => u.OwnerId != unit.OwnerId && !(u is Satellite)))
+            return "An enemy is on the tile ahead.";
+        return null;
+    }
+
     /// <summary>One mine's supply line as it concerns a particular tile.</summary>
     public sealed class SupplyLineInfo
     {
