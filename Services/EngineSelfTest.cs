@@ -39,6 +39,10 @@ namespace EmpireGame
             Section("Attack odds match real fights", OddsEstimate);
             Section("Message log", MessageLogRules);
             Section("Production carries its leftover forward", ProductionCarryOver);
+            Section("Each piece moves where its type should", PieceMovement);
+            Section("Who may attack whom", AttackRules);
+            Section("Submarines: diving, air and detection", SubmarineRules);
+            Section("Patrol boats in deep water", PatrolBoatDeepWater);
             Section("A map seed gives the same map again", SeededMaps);
             Section("Save and load", SaveRoundTrip);
 
@@ -499,6 +503,200 @@ namespace EmpireGame
             taken.CurrentProductionProgress = 17;
             captured.ClearGarrisonOnCapture(taken, captured.Players[1]);
             Check(taken.CurrentProductionProgress == 0 && taken.ProductionQueue.Count == 0, "a captured city keeps none of the old owner's production");
+        }
+
+        // ───────────────────────── the pieces ─────────────────────────
+
+        private static Game OpenSea(int width = 14, int height = 8) => new Game(width, height, 2, 0, 0, 0);   // all Ocean
+
+        private static void Round(Game game)
+        {
+            game.NextTurn();
+            game.NextTurn();   // back to player 0: the round's mechanics run
+            game.ProductionMessages.Clear();
+        }
+
+        // Every unit type in the game appears in exactly one row, so a new type that is
+        // not given a row fails the first check.
+        private static void PieceMovement()
+        {
+            TerrainType[] land = { TerrainType.Land, TerrainType.Plains, TerrainType.Forest, TerrainType.Hills };
+            TerrainType[] water = { TerrainType.Ocean, TerrainType.CoastalWater };
+            var foot = new[] { typeof(Army), typeof(Spy), typeof(Miner), typeof(Sapper) };
+            var wheeled = new[] { typeof(Tank), typeof(Artillery), typeof(AntiAircraft) };
+            var ships = new[] { typeof(Carrier), typeof(Battleship), typeof(Destroyer), typeof(Submarine), typeof(PatrolBoat), typeof(Transport) };
+            var aircraft = new[] { typeof(Fighter), typeof(Bomber), typeof(Tanker) };
+            var orbit = new[] { typeof(OrbitingSatellite), typeof(GeosynchronousSatellite), typeof(ASATSatellite) };
+
+            var every = typeof(Unit).Assembly.GetTypes().Where(t => typeof(Unit).IsAssignableFrom(t) && !t.IsAbstract).ToList();
+            var covered = foot.Concat(wheeled).Concat(ships).Concat(aircraft).Concat(orbit).ToList();
+            Check(every.All(covered.Contains) && covered.Count == every.Count,
+                $"all {every.Count} unit types are accounted for below" + (every.Except(covered).Any() ? ": missing " + string.Join(", ", every.Except(covered).Select(t => t.Name)) : ""));
+
+            bool Enters(Type type, TerrainType terrain, bool bridge = false)
+            {
+                var unit = (Unit)Activator.CreateInstance(type);
+                var tile = new Tile(new TilePosition(0, 0), terrain) { HasBridge = bridge };
+                return unit.CanMoveOn(terrain) | bridge && tile.GetMovementCost(unit) < 1000;
+            }
+
+            Check(foot.All(t => land.All(x => Enters(t, x)) && Enters(t, TerrainType.Mountain) && !water.Any(x => Enters(t, x))),
+                "Army, Spy, Miner and Sapper cross all land including mountains, and no water");
+            Check(wheeled.All(t => land.All(x => Enters(t, x)) && !Enters(t, TerrainType.Mountain) && !water.Any(x => Enters(t, x))),
+                "Tank, Artillery and Anti-Aircraft cross land but not mountains, and no water");
+            Check(foot.Concat(wheeled).All(t => Enters(t, TerrainType.Ocean, bridge: true)), "every land unit can cross a bridge");
+            Check(ships.All(t => water.All(x => Enters(t, x)) && !land.Any(x => Enters(t, x)) && !Enters(t, TerrainType.Mountain)),
+                "every ship sails ocean and coastal water, and no land");
+            Check(aircraft.All(t => land.Concat(water).Append(TerrainType.Mountain).All(x => Enters(t, x)
+                    && new Tile(new TilePosition(0, 0), x).GetMovementCost((Unit)Activator.CreateInstance(t)) == 1.0)),
+                "aircraft fly over everything at one movement point a tile");
+            Check(orbit.All(t => ((Unit)Activator.CreateInstance(t)).MaxMovementPoints == 0),
+                "satellites have no movement of their own: they follow their orbit");
+
+            var slowOnHills = new Tile(new TilePosition(0, 0), TerrainType.Hills).GetMovementCost(new Army());
+            Check(slowOnHills == 2.0 && new Tile(new TilePosition(0, 0), TerrainType.Forest).GetMovementCost(new Tank()) == 1.5,
+                "rough ground costs land units more (hills 2, forest 1.5)");
+        }
+
+        private static void AttackRules()
+        {
+            Game game = OpenSea();
+            bool May(Unit attacker, Unit defender) => game.CanAttack(attacker, defender, out _);
+
+            var unarmed = new Unit[] { new Transport(), new Tanker(), new Sapper(), new Miner(), new OrbitingSatellite(), new GeosynchronousSatellite(), new ASATSatellite() };
+            Check(unarmed.All(u => u.Attack == 0 && !May(u, new Army()) && !game.CanAttackStructure(u, out _)),
+                "Transport, Tanker, Sapper, Miner and the satellites are unarmed: they attack neither units nor structures");
+
+            var armed = new Unit[] { new Army(), new Tank(), new Artillery(), new AntiAircraft(), new Spy(), new Fighter(), new Bomber(),
+                                     new Carrier(), new Battleship(), new Destroyer(), new PatrolBoat() };
+            Check(armed.All(u => May(u, new Army()) && May(u, new Fighter()) && May(u, new Destroyer()) && game.CanAttackStructure(u, out _)),
+                "every armed piece except the submarine may attack land units, aircraft, ships and structures");
+            Check(armed.Append(new Submarine()).All(u => !May(u, new OrbitingSatellite())), "nothing but an ASAT touches a satellite");
+
+            var sub = new Submarine();
+            Check(May(sub, new Battleship()) && May(sub, new Transport()) && May(sub, new Submarine()), "a submarine attacks ships");
+            Check(!May(sub, new Fighter()) && !May(sub, new Army()) && !game.CanAttackStructure(sub, out _),
+                "a submarine cannot attack aircraft, troops on a bridge, or anything ashore");
+
+            var under = new Submarine { IsSubmerged = true };
+            Check(new Unit[] { new Destroyer(), new Battleship(), new PatrolBoat(), new Carrier(), new Submarine() }.All(u => May(u, under)),
+                "ships can attack a submerged submarine");
+            Check(new Unit[] { new Fighter(), new Bomber(), new Artillery(), new Army(), new AntiAircraft() }.All(u => !May(u, under) && May(u, new Submarine())),
+                "aircraft and land units cannot, though they can attack one on the surface");
+        }
+
+        private static void SubmarineRules()
+        {
+            Game game = OpenSea();
+            var sub = Place(game, new Submarine(), 0, 6, 4);
+
+            Check(game.Submerge(sub, out _) && sub.IsSubmerged && sub.AirLeft == Submarine.MaxAir, "a submarine dives with a full tank of air");
+            Check(!game.IsHiddenFrom(sub, 0), "its owner always sees it");
+            Check(game.IsHiddenFrom(sub, 1), "the enemy does not, with nothing near it");
+
+            var battleship = Place(game, new Battleship(), 1, 8, 4);       // two tiles away
+            Check(game.IsHiddenFrom(sub, 1), "a battleship two tiles off does not find it");
+            MoveTo(game, battleship, 7, 4);
+            Check(!game.IsHiddenFrom(sub, 1), "anything alongside does");
+            MoveTo(game, battleship, 11, 4);
+
+            var destroyer = Place(game, new Destroyer(), 1, 9, 4);         // three tiles away
+            Check(game.IsHiddenFrom(sub, 1), "a destroyer three tiles off is out of sonar range");
+            MoveTo(game, destroyer, 8, 6);
+            Check(!game.IsHiddenFrom(sub, 1), $"a destroyer within {Game.SonarRange} tiles hears it");
+            MoveTo(game, destroyer, 13, 7);
+
+            game.Surface(sub);
+            Check(!game.IsHiddenFrom(sub, 1), "on the surface it is seen like any ship");
+            game.Submerge(sub, out _);
+
+            // A sentry is not woken by what it cannot see
+            battleship.IsOnSentry = true;   // 5 tiles off, inside a battleship's view
+            MoveTo(game, battleship, 10, 4);
+            Round(game);
+            Check(battleship.IsOnSentry, "an enemy on sentry is not woken by an undetected submarine in view");
+
+            // Air: one round used above
+            Check(sub.IsSubmerged && sub.AirLeft == Submarine.MaxAir - 1, "each round under water uses one round of air");
+            Round(game); Round(game);
+            Check(sub.IsSubmerged && sub.AirLeft == 1, "after three rounds it is still under, with one round left");
+            Round(game);
+            Check(!sub.IsSubmerged && sub.AirLeft == 0, $"after {Submarine.MaxAir} rounds it is out of air and comes up by itself");
+            Check(!battleship.IsOnSentry, "and the sentry that can now see it wakes");
+            Check(!game.Submerge(sub, out string why) && !sub.IsSubmerged && why != null, "it cannot dive again straight away");
+            Round(game);
+            Check(sub.AirLeft == Submarine.MaxAir && game.Submerge(sub, out _), "a round begun on the surface refills the air, and it can dive");
+
+            // Coming up early keeps what is left, with no refill inside the round
+            Round(game);
+            game.Surface(sub);
+            int kept = sub.AirLeft;
+            game.Submerge(sub, out _);
+            Check(kept == Submarine.MaxAir - 1 && sub.AirLeft == kept, "surfacing and diving in the same round does not refill the air");
+
+            // Firing gives it away
+            var target = Place(game, new Transport(), 1, 7, 5);
+            Check(sub.IsSubmerged, "(still submerged before it fires)");
+            game.CalculateCombat(sub, target, sub.Position);
+            Check(!sub.IsSubmerged, "attacking brings a submarine to the surface");
+
+            // In port
+            Game port = TwoIslands();
+            var yard = (Base)port.CreateStructure(typeof(Base), new TilePosition(3, 2), 0);
+            port.Players[0].Structures.Add(yard);
+            port.Map.GetTile(yard.Position).Structure = yard;
+            var docked = new Submarine { UnitId = port.NextUnitId(), OwnerId = 0, Position = yard.Position, IsSubmerged = true, AirLeft = 1 };
+            port.Players[0].Units.Add(docked);
+            yard.Shipyard.Add(docked);
+            Check(!port.Submerge(new Submarine { Position = new TilePosition(-1, -1) }, out _), "a submarine that is not at sea cannot dive");
+            Round(port);
+            Check(!docked.IsSubmerged && docked.AirLeft == Submarine.MaxAir, "a submarine in a shipyard is on the surface with full air");
+
+            // The AI uses it
+            Game ai = OpenSea();
+            ai.Players[1].Personality = new AIPersonality("Test", AIPlaystyle.Balanced);
+            var aiSub = Place(ai, new Submarine(), 1, 3, 3);
+            foreach (Player p in ai.Players) p.UpdateVision(ai.Map);
+            ai.CurrentPlayerIndex = 1;
+            new AIController(ai).ExecuteAITurn(ai.Players[1]);
+            Check(aiSub.IsSubmerged, "an AI submarine with full air travels submerged");
+
+            // And does not act on a boat it has not found
+            Game hunt = OpenSea();
+            hunt.Players[1].Personality = new AIPersonality("Test", AIPlaystyle.Aggressive);
+            var quarry = Place(hunt, new Submarine(), 0, 6, 4);
+            hunt.Submerge(quarry, out _);
+            var hunter = Place(hunt, new Battleship(), 1, 9, 4);   // in view, not alongside, no sonar
+            foreach (Player p in hunt.Players) p.UpdateVision(hunt.Map);
+            int before = quarry.Life;
+            for (int turn = 0; turn < 3 && hunt.IsHiddenFrom(quarry, 1); turn++)
+            {
+                hunt.CurrentPlayerIndex = 1;
+                new AIController(hunt).ExecuteAITurn(hunt.Players[1]);
+                hunter.MovementPoints = hunter.MaxMovementPoints;
+                if (hunt.IsHiddenFrom(quarry, 1))
+                    Check(quarry.Life == before, $"AI turn {turn + 1}: the undetected submarine is not attacked");
+            }
+        }
+
+        private static void PatrolBoatDeepWater()
+        {
+            var deep = new Tile(new TilePosition(0, 0), TerrainType.Ocean);
+            var coast = new Tile(new TilePosition(0, 0), TerrainType.CoastalWater);
+            Check(coast.GetMovementCost(new PatrolBoat()) == 1.0 && deep.GetMovementCost(new PatrolBoat()) == PatrolBoat.DeepWaterMoveCost,
+                $"a patrol boat pays 1 a tile in coastal water and {PatrolBoat.DeepWaterMoveCost} in open ocean");
+            Check(deep.GetMovementCost(new Destroyer()) == 1.0 && deep.GetMovementCost(new Submarine()) == 1.0, "other ships are not slowed");
+
+            double RoundWin(TerrainType under)
+            {
+                Game game = OpenSea();
+                game.Map.GetTile(new TilePosition(5, 3)).Terrain = under;
+                var boat = Place(game, new PatrolBoat(), 1, 5, 3);
+                var attacker = Place(game, new Destroyer(), 0, 4, 3);
+                return game.EstimateCombat(attacker, boat, attacker.Position).RoundWin;
+            }
+            double atCoast = RoundWin(TerrainType.CoastalWater), inDeep = RoundWin(TerrainType.Ocean);
+            Check(inDeep > atCoast + 0.02, $"a destroyer wins a round against it more often in open ocean ({inDeep:P0}) than at the coast ({atCoast:P0})");
         }
 
         // ───────────────────────── map seed, save and load ─────────────────────────

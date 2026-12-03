@@ -43,6 +43,10 @@ public class Tile
                 return double.MaxValue; // Can't move on land
         }
 
+        // A patrol boat is a coastal craft: open ocean costs it half as much again
+        if (unit is PatrolBoat && Terrain == TerrainType.Ocean)
+            return PatrolBoat.DeepWaterMoveCost;
+
         // Return terrain-based cost
         return Terrain switch
         {

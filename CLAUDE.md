@@ -92,6 +92,32 @@ The AI ferries through `AIController.HandleFerrying`: it numbers the land masses
 
 **Production**: a structure adds its points each round (Base 10, City 8, more with Industry); when the total reaches the item's `TotalCost` the unit is created and what is left over carries to the next queued item (`Game.LeftoverProduction`). With nothing queued the leftover is dropped, and capture resets a structure's progress to zero.
 
+**Piece rules** (all checked per unit type in `--self-test`; a new unit type fails the first movement check
+until it is given a row there):
+- *Who may attack whom* is `Game.CanAttack` (units) and `Game.CanAttackStructure`. The player's attack, the odds
+  card, the AI's `ExecuteCombat` and a bomber's strike all ask it. Unarmed pieces (Attack 0: Transport, Tanker,
+  Sapper, Miner, satellites) cannot attack; a submarine attacks ships only; only ships can attack a submerged
+  submarine. Add a new restriction there, not at a call site.
+- *Submarines*: `Game.Submerge` / `Game.Surface`, never the flag directly. `Submarine.AirLeft` starts at
+  `MaxAir` (4 rounds); `Game.TickSubmarine` uses one each round spent under, surfaces the boat at zero, and
+  refills it on a round begun on the surface or in a shipyard. Attacking surfaces it.
+- *Hidden units*: `Game.IsHiddenFrom(unit, viewerId)` is true for an enemy submerged submarine the viewer has not
+  detected (`IsSubmarineDetected`: any of the viewer's units or structures alongside, or a Destroyer within
+  `SonarRange` 2). **Any code that looks for enemy units on a tile on a player's behalf must filter with it**:
+  the renderer gets them through the `hiddenUnits` set built in `MainWindow.RenderMap`, and the hover strip,
+  odds card, tile panel, sentry wake-up, AI replay and all eight AI enemy searches already do. Because anything
+  alongside detects it, a unit can never step onto a tile whose submarine is still hidden from it.
+- *Patrol boats* are coastal craft: on `TerrainType.Ocean` a tile costs `PatrolBoat.DeepWaterMoveCost` (1.5) and
+  Toughness counts at `DeepWaterToughness` (0.6) in `Game.GetCombatTerms`.
+
+**Bombing mission targeting** (`Services/BombSight.cs`, state in `MainWindow.RefreshBombSight`): while
+`isSelectingBomberTarget` is set, one canvas on the effects layer shows the reach (everything outside dimmed, a
+dashed edge), a sight that follows the pointer tile by tile, the flight out and home, a marker on the chosen
+target, and a card built by `DescribeBombTarget` from `EstimateStructureAttack` / `EstimateCombat` - the same
+estimates the strike uses, limited to what the player can see. `BombSight` only draws and takes no mouse input;
+anything that changes what it should show (hover, click, tanker checkbox, zoom) calls `RefreshBombSight`.
+Enter or a double-click launches, Esc cancels. `--render-preview` writes `window_bombsight.png`.
+
 **Map seed**: `GameSettings.Seed` feeds the one `Random` that `GenerateMap` hands to every generator and to
 start placement, so the same seed with the same map type, size and opponent count gives the same map. 0 means
 random; `InitializeGame` replaces it with the seed it chose and logs it. Anything added to map generation must

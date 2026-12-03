@@ -1,5 +1,10 @@
 ﻿public class PatrolBoat : SeaUnit
 {
+    // Out of coastal water (TerrainType.Ocean) a patrol boat is slower and easier to sink.
+    // The unit panel always said so; until these were added nothing applied it.
+    public const double DeepWaterMoveCost = 1.5;
+    public const double DeepWaterToughness = 0.6;
+
     public PatrolBoat()
     {
         MaxMovementPoints = 4;
