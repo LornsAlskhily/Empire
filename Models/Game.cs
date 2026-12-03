@@ -89,6 +89,9 @@ public class Game
                     airUnit.ConsumeFuel();
                 }
 
+                if (unit is Submarine submarine)
+                    TickSubmarine(submarine, player);
+
                 // Restore movement points
                 unit.MovementPoints = unit.MaxMovementPoints;
 
@@ -397,7 +400,8 @@ public class Game
 
             foreach (var tile in tilesInVision)
             {
-                var enemyUnits = tile.Units.Where(u => u.OwnerId != player.PlayerId).ToList();
+                // A submerged submarine nobody has detected wakes no one
+                var enemyUnits = tile.Units.Where(u => u.OwnerId != player.PlayerId && !IsHiddenFrom(u, player.PlayerId)).ToList();
                 if (enemyUnits.Count > 0 && Map.HasLineOfSight(unit.Position, tile.Position))
                 {
                     unit.WakeUp();
@@ -966,6 +970,127 @@ public class Game
     // cancelled each other's waypoints.
     public int NextUnitId() => nextUnitId++;
 
+    // ───────────────────────── Submarines ─────────────────────────
+
+    /// <summary>How close an enemy destroyer must be to hear a submerged submarine.</summary>
+    public const int SonarRange = 2;
+
+    /// <summary>
+    /// Takes a submarine under. It needs air left: a boat that has just been forced up
+    /// cannot go straight back down, it has to begin a round on the surface first.
+    /// </summary>
+    public bool Submerge(Submarine submarine, out string reason)
+    {
+        reason = null;
+        if (submarine.IsSubmerged) return true;
+        if (submarine.Position.X < 0 || submarine.CarriedBy != null) reason = "A submarine in port cannot submerge.";
+        else if (submarine.AirLeft <= 0) reason = "No air left. The submarine must begin a round on the surface before it can dive again.";
+        if (reason != null) return false;
+        submarine.IsSubmerged = true;
+        return true;
+    }
+
+    public void Surface(Submarine submarine) => submarine.IsSubmerged = false;
+
+    // Once a round, before movement is restored.
+    private void TickSubmarine(Submarine submarine, Player owner)
+    {
+        bool atSea = submarine.Position.X >= 0 && Map.GetTile(submarine.Position).Units.Contains(submarine);
+        if (!atSea)
+        {
+            submarine.IsSubmerged = false;          // in a shipyard
+            submarine.AirLeft = Submarine.MaxAir;
+            return;
+        }
+        if (!submarine.IsSubmerged)
+        {
+            submarine.AirLeft = Submarine.MaxAir;   // a round begun on the surface refills the air
+            return;
+        }
+        submarine.AirLeft--;
+        if (submarine.AirLeft <= 0)
+        {
+            submarine.AirLeft = 0;
+            submarine.IsSubmerged = false;
+            if (!owner.IsAI)
+                ProductionMessages.Enqueue($"⚠ Submarine at ({submarine.Position.X},{submarine.Position.Y}) is out of air and has surfaced.");
+        }
+    }
+
+    /// <summary>
+    /// Whether a player knows where a submerged enemy submarine is: one of their units or
+    /// structures is next to it, or one of their destroyers is within sonar range.
+    /// </summary>
+    public bool IsSubmarineDetected(Submarine submarine, int viewerId)
+    {
+        Player viewer = Players.FirstOrDefault(p => p.PlayerId == viewerId);
+        if (viewer == null) return false;
+
+        int Distance(TilePosition other) =>
+            Math.Max(Math.Abs(other.X - submarine.Position.X), Math.Abs(other.Y - submarine.Position.Y));
+
+        foreach (Unit unit in viewer.Units)
+        {
+            if (unit.Position.X < 0 || unit is Satellite) continue;
+            int distance = Distance(unit.Position);
+            if (distance > SonarRange) continue;
+            if (!Map.GetTile(unit.Position).Units.Contains(unit)) continue;   // stored, not on the map
+            if (distance <= 1 || unit is Destroyer) return true;
+        }
+        foreach (Structure structure in viewer.Structures)
+            if (!(structure is Mine) && Distance(structure.Position) <= 1) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// True for an enemy unit this player must not be shown and whose presence their units
+    /// must not act on: a submerged submarine they have not detected. Every place that
+    /// looks for enemy units on a tile on behalf of a player asks this.
+    /// </summary>
+    public bool IsHiddenFrom(Unit unit, int viewerId) =>
+        unit.OwnerId != viewerId && unit is Submarine { IsSubmerged: true } submarine && !IsSubmarineDetected(submarine, viewerId);
+
+    // ───────────────────────── Who may attack whom ─────────────────────────
+
+    /// <summary>
+    /// Whether one unit may attack another at all, apart from range and movement. The
+    /// player's attack, the odds card, the AI and a bomber's strike all ask this, so the
+    /// rule cannot differ between them.
+    /// </summary>
+    public bool CanAttack(Unit attacker, Unit defender, out string reason)
+    {
+        reason = null;
+        if (attacker.Attack <= 0)
+            reason = $"{attacker.GetName()} is unarmed and cannot attack.";
+        else if (defender is Satellite)
+            reason = "Satellites can only be destroyed by an ASAT.";
+        else if (defender is Submarine { IsSubmerged: true } && !(attacker is SeaUnit))
+            reason = "Only ships can attack a submerged submarine.";
+        else if (attacker is Submarine && !(defender is SeaUnit))
+            reason = "A submarine's torpedoes only work against ships.";
+        return reason == null;
+    }
+
+    /// <summary>Whether a unit may attack a base, city or mine at all.</summary>
+    public bool CanAttackStructure(Unit attacker, out string reason)
+    {
+        reason = null;
+        if (attacker.Attack <= 0)
+            reason = $"{attacker.GetName()} is unarmed and cannot attack.";
+        else if (attacker is Submarine)
+            reason = "A submarine's torpedoes only work against ships.";
+        return reason == null;
+    }
+
+    // Toughness as it counts in a fight: a patrol boat caught in open ocean is easier to sink.
+    private double FightingToughness(Unit unit, TilePosition at)
+    {
+        Tile tile = Map.GetTile(at);
+        if (unit is PatrolBoat && tile != null && tile.Terrain == TerrainType.Ocean)
+            return unit.Defense * PatrolBoat.DeepWaterToughness;
+        return unit.Defense;
+    }
+
     /// <summary>
     /// The next unit and structure ids to hand out. Only a saved game reads or sets these:
     /// a loaded game must carry on numbering where the saved one stopped, or a new unit
@@ -1524,7 +1649,8 @@ public class Game
                 ProductionMessages.Enqueue($"📻 {EmpireGame.Services.Chatter.BombingRunOnTarget(targetCoords)}");
 
                 // Engage enemy units: escorts absorb hits first, then bomber
-                foreach (var defender in targetTile.Units.Where(u => u.OwnerId != bomber.OwnerId).ToList())
+                // Satellites pass overhead and a submerged submarine is out of a bomb's reach
+                foreach (var defender in targetTile.Units.Where(u => u.OwnerId != bomber.OwnerId && CanAttack(bomber, u, out _)).ToList())
                 {
                     if (liveEscorts.Count > 0)
                     {
@@ -1771,14 +1897,14 @@ public class Game
         int attackerOffset = attacker.Attack * StatWeight
                            + (attacker.IsVeteran ? 5 : 0)
                            + GetAttackBonus(attacker, defender)
-                           - defender.Defense * StatWeight;
+                           - (int)Math.Round(FightingToughness(defender, defender.Position) * StatWeight);
 
         int defenderOffset = defender.Attack * StatWeight
                            + (defender.IsVeteran ? 5 : 0)
                            + GetTerrainDefenseBonus(defenderTile.Terrain)
                            + (defenderTile.Structure != null ? 10 : 0)
                            + GetAttackBonus(defender, attacker)
-                           - attacker.Defense * StatWeight;
+                           - (int)Math.Round(FightingToughness(attacker, attackerPosition) * StatWeight);
 
         // A ranged volley does 2, less 1 for defensive terrain and 1 for a structure, never under 1
         int rangedDamage = 2;
@@ -1910,6 +2036,10 @@ public class Game
             AttackerWasVeteran = attacker.IsVeteran,
             DefenderWasVeteran = defender.IsVeteran
         };
+
+        // Firing gives a submarine's position away: it is on the surface from here on
+        if (attacker is Submarine firing)
+            Surface(firing);
 
         var random = new Random();
 

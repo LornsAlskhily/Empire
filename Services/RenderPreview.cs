@@ -39,6 +39,7 @@ namespace EmpireGame
             SaveIconSheet(Path.Combine(folder, "icons.png"));
             SaveMainWindow(Path.Combine(folder, "window_structure.png"), showStructure: true);
             SaveMainWindow(Path.Combine(folder, "window_unit.png"), showStructure: false);
+            SaveMainWindow(Path.Combine(folder, "window_bombsight.png"), showStructure: false, bombSight: true);
 
             report.AppendLine(TimeRenders());
             File.WriteAllText(Path.Combine(folder, "timing.txt"), report.ToString());
@@ -140,11 +141,12 @@ namespace EmpireGame
 
         // The whole main window with a small game in progress, laid out off-screen: the
         // message log with one message of each kind, the resource chips, and an info panel.
-        private static void SaveMainWindow(string path, bool showStructure)
+        private static void SaveMainWindow(string path, bool showStructure, bool bombSight = false)
         {
-            var settings = new GameSettings { MapSize = 50, NumberOfOpponents = 1, InitialTileSize = 24, CommanderName = "Commander" };
+            var settings = new GameSettings { MapSize = 50, NumberOfOpponents = 1, InitialTileSize = bombSight ? 32 : 24, CommanderName = "Commander", Seed = 7 };
             var window = new MainWindow(settings);
-            window.PrepareForPreview(showStructure);
+            if (bombSight) window.PrepareBombSightPreview(reachForPreview: 8);
+            else window.PrepareForPreview(showStructure);
 
             var size = new System.Windows.Size(1600, 1000);
             var root = (System.Windows.FrameworkElement)window.Content;

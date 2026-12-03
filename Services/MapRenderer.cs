@@ -866,6 +866,8 @@ namespace EmpireGame
             _ => LandColor
         };
 
+        public static Brush PlayerBrush(int playerId) => new SolidColorBrush(PlayerColor(playerId));
+
         public static Color PlayerColor(int playerId) =>
             playerId < 0 || playerId >= PlayerColors.Length ? Colors.Gray : PlayerColors[playerId];
 
@@ -1375,6 +1377,17 @@ namespace EmpireGame
                 FillRectBlend(pBackBuffer, stride, bx - 1, by - 1, barWidth + 2, barHeight + 2, Color.FromRgb(10, 10, 10), 0.85f);
                 FillRectBlend(pBackBuffer, stride, bx, by, barWidth, barHeight, Color.FromRgb(96, 12, 12), 1f);
                 FillRectBlend(pBackBuffer, stride, bx, by, Math.Max(1f, barWidth * fraction), barHeight, fill, 1f);
+            }
+
+            // Submerged marker, top-right: two wave lines. Own boats only; an enemy's submerged
+            // submarine is either not drawn at all or, once detected, drawn like any other.
+            if (own && unit is Submarine { IsSubmerged: true })
+            {
+                float cx = ox + ts * 0.79f, cy = oy + ts * 0.21f, r = Math.Max(3f, ts * 0.17f);
+                FillDisc(pBackBuffer, stride, cx, cy, r, Color.FromRgb(12, 52, 96), 0.92f);
+                float a = r * 0.6f, w = Math.Max(1f, r * 0.24f);
+                DrawLine(pBackBuffer, stride, cx - a, cy - r * 0.25f, cx + a, cy - r * 0.25f, w, Color.FromRgb(120, 220, 255), 1f);
+                DrawLine(pBackBuffer, stride, cx - a, cy + r * 0.3f, cx + a, cy + r * 0.3f, w, Color.FromRgb(120, 220, 255), 1f);
             }
 
             // Rest marker, top-left: "z" asleep, a ringed dot on sentry. Own units only -

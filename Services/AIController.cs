@@ -412,6 +412,12 @@ namespace EmpireGame
                 if (unit is Miner || unit is Sapper) continue; // handled by HandleMining / HandleSappers
                 if (ferryBusy.Contains(unit)) continue;         // already given its orders by HandleFerrying
 
+                // A submarine travels under water while it has a full tank of air, and is
+                // forced up when it runs out; the round it then spends on the surface
+                // refills it and it dives again.
+                if (unit is Submarine boat && !boat.IsSubmerged && boat.AirLeft == Submarine.MaxAir)
+                    game.Submerge(boat, out _);
+
                 if (unit is AirUnit air)   { HandleAirUnit(air, aiPlayer, weights);       continue; }
                 if (unit is SeaUnit sea)   { HandleNavalUnit(sea, aiPlayer, weights);      continue; }
                 if (unit is Spy spy)       { HandleSpy(spy, aiPlayer);                    continue; }
@@ -615,7 +621,7 @@ namespace EmpireGame
                     if (target.HasValue)
                     {
                         var targetTile = game.Map.GetTile(target.Value);
-                        bool safe = targetTile.Units.Count(u => u.OwnerId != aiPlayer.PlayerId) <= 2;
+                        bool safe = targetTile.Units.Count(u => u.OwnerId != aiPlayer.PlayerId && !game.IsHiddenFrom(u, aiPlayer.PlayerId)) <= 2;
                         if (safe || playstyle == AIPlaystyle.Balanced && aiPlayer.GetAggressionTowardsPlayer(targetTile.OwnerId) > 0)
                         {
                             MoveToward(unit, target.Value, aiPlayer);
@@ -1019,7 +1025,7 @@ namespace EmpireGame
                     var check = new TilePosition(pos.X + dx, pos.Y + dy);
                     if (!game.Map.IsValidPosition(check)) continue;
                     var tile = game.Map.GetTile(check);
-                    if (tile.Units.Any(u => u.OwnerId != aiPlayer.PlayerId && !(u is Satellite) && !(u is Spy spy2 && !spy2.IsRevealed)))
+                    if (tile.Units.Any(u => u.OwnerId != aiPlayer.PlayerId && !game.IsHiddenFrom(u, aiPlayer.PlayerId) && !(u is Satellite) && !(u is Spy spy2 && !spy2.IsRevealed)))
                         return false;
                 }
             return true;
@@ -1130,7 +1136,7 @@ namespace EmpireGame
                         var pos = new TilePosition(s.Position.X + dx, s.Position.Y + dy);
                         if (!game.Map.IsValidPosition(pos)) continue;
                         var tile = game.Map.GetTile(pos);
-                        if (tile.Units.Any(u => u.OwnerId != aiPlayer.PlayerId && !(u is Satellite) && !(u is Spy sp && !sp.IsRevealed)))
+                        if (tile.Units.Any(u => u.OwnerId != aiPlayer.PlayerId && !game.IsHiddenFrom(u, aiPlayer.PlayerId) && !(u is Satellite) && !(u is Spy sp && !sp.IsRevealed)))
                             return true;
                     }
             }
@@ -1184,7 +1190,7 @@ namespace EmpireGame
                         var pos = new TilePosition(s.Position.X + dx, s.Position.Y + dy);
                         if (!game.Map.IsValidPosition(pos)) continue;
                         var tile = game.Map.GetTile(pos);
-                        if (tile.Units.Any(u => u.OwnerId != aiPlayer.PlayerId && !(u is Satellite) && !(u is Spy sp && !sp.IsRevealed)))
+                        if (tile.Units.Any(u => u.OwnerId != aiPlayer.PlayerId && !game.IsHiddenFrom(u, aiPlayer.PlayerId) && !(u is Satellite) && !(u is Spy sp && !sp.IsRevealed)))
                         {
                             int d = Math.Abs(dx) + Math.Abs(dy);
                             if (d < minThreat) { minThreat = d; nearest = s; }
@@ -1203,7 +1209,7 @@ namespace EmpireGame
                     var pos = new TilePosition(unit.Position.X + dx, unit.Position.Y + dy);
                     if (!game.Map.IsValidPosition(pos)) continue;
                     var tile = game.Map.GetTile(pos);
-                    var enemy = tile.Units.FirstOrDefault(u => u.OwnerId != aiPlayer.PlayerId && !(u is Satellite) && !(u is Spy sp && !sp.IsRevealed));
+                    var enemy = tile.Units.FirstOrDefault(u => u.OwnerId != aiPlayer.PlayerId && !game.IsHiddenFrom(u, aiPlayer.PlayerId) && !(u is Satellite) && !(u is Spy sp && !sp.IsRevealed));
                     if (enemy != null) return enemy;
                 }
             return null;
@@ -1285,7 +1291,7 @@ namespace EmpireGame
             foreach (var tile in tiles)
             {
                 if (!IsVisible(tile.Position, aiPlayer)) continue;
-                var enemy = tile.Units.FirstOrDefault(u => u.OwnerId != aiPlayer.PlayerId && u is SeaUnit &&
+                var enemy = tile.Units.FirstOrDefault(u => u.OwnerId != aiPlayer.PlayerId && !game.IsHiddenFrom(u, aiPlayer.PlayerId) && u is SeaUnit &&
                                                             !(u is Spy sp && !sp.IsRevealed));
                 if (enemy != null) return enemy;
             }
@@ -1299,7 +1305,7 @@ namespace EmpireGame
             foreach (var tile in tiles)
             {
                 if (!IsVisible(tile.Position, aiPlayer)) continue;
-                var enemy = tile.Units.FirstOrDefault(u => u.OwnerId != aiPlayer.PlayerId && u is AirUnit &&
+                var enemy = tile.Units.FirstOrDefault(u => u.OwnerId != aiPlayer.PlayerId && !game.IsHiddenFrom(u, aiPlayer.PlayerId) && u is AirUnit &&
                                                             !(u is Spy sp && !sp.IsRevealed));
                 if (enemy != null) return enemy;
             }
@@ -1429,7 +1435,7 @@ namespace EmpireGame
                 if (!IsVisible(tile.Position, aiPlayer)) continue;
                 // Satellites orbit above the battlefield: only an ASAT can touch them, the
                 // same rule the player's attack path applies.
-                var enemy = tile.Units.FirstOrDefault(u => u.OwnerId != aiPlayer.PlayerId &&
+                var enemy = tile.Units.FirstOrDefault(u => u.OwnerId != aiPlayer.PlayerId && !game.IsHiddenFrom(u, aiPlayer.PlayerId) &&
                                                             !(u is Satellite) &&
                                                             !(u is Spy sp && !sp.IsRevealed));
                 if (enemy != null) return enemy;
@@ -1457,6 +1463,9 @@ namespace EmpireGame
         // ─── Combat ──────────────────────────────────────────────────────────────
         private void ExecuteCombat(Unit attacker, Unit defender, Player aiPlayer)
         {
+            // The same rule the player's attacks go through (unarmed units, submarines)
+            if (!game.CanAttack(attacker, defender, out _)) return;
+
             TilePosition originalPosition = attacker.Position;
             var combatResult = game.CalculateCombat(attacker, defender, originalPosition);
 

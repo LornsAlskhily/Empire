@@ -22,8 +22,11 @@ namespace EmpireGame
         private Bomber bomberForMission;
         private TilePosition? _pendingBombTarget;
         private List<Unit> _availableEscortUnits = new List<Unit>();
-        private List<UIElement> _reticleElements = new List<UIElement>();
-        private TilePosition _lastReticleTile = new TilePosition(-1, -1);
+        // Bombing mission targeting (see BombSight): the tile under the pointer, where the
+        // bomber would fly home to, and the drawing itself.
+        private BombSight _bombSight;
+        private TilePosition? _bombHoverTile;
+        private TilePosition? _bombHome;
 
         private bool isSelectingGeosyncLocation;
         private GeosynchronousSatellite geosyncToPlace;
@@ -68,6 +71,8 @@ namespace EmpireGame
             // matching vector icon instead (see Glyphs).
             Glyphs.ApplyToTree(this);
             ApplyShortcutTooltips();
+            IncludeTankerCheckbox.Checked += (_, _) => TankerChoiceChanged();
+            IncludeTankerCheckbox.Unchecked += (_, _) => TankerChoiceChanged();
 
             if (previewSettings != null)
             {
@@ -1417,12 +1422,35 @@ namespace EmpireGame
             MapCanvas.Children.Add(_effectsLayer);
         }
 
+        private List<Unit> UndetectedEnemySubmarines()
+        {
+            var unseen = new List<Unit>();
+            foreach (Player player in game.Players)
+            {
+                if (player.PlayerId == 0) continue;
+                foreach (Unit unit in player.Units)
+                    if (game.IsHiddenFrom(unit, 0)) unseen.Add(unit);
+            }
+            return unseen;
+        }
+
         private void RenderMap()
         {
             // ALWAYS render from human player's perspective (Player 0)
             Player humanPlayer = game.Players[0];
 
-            WriteableBitmap bitmap = mapRenderer.RenderMap(humanPlayer, selectedUnit, selectedStructure, _hiddenUnits.Count > 0 ? _hiddenUnits : null);
+            // Left out of the picture: units being slid by an animation, and enemy submarines
+            // that are under water where the player has nothing to detect them with.
+            ICollection<Unit> notDrawn = _hiddenUnits.Count > 0 ? _hiddenUnits : null;
+            List<Unit> unseenSubmarines = UndetectedEnemySubmarines();
+            if (unseenSubmarines.Count > 0)
+            {
+                var combined = new HashSet<Unit>(_hiddenUnits);
+                combined.UnionWith(unseenSubmarines);
+                notDrawn = combined;
+            }
+
+            WriteableBitmap bitmap = mapRenderer.RenderMap(humanPlayer, selectedUnit, selectedStructure, notDrawn);
 
             EnsureMapLayers();
 
@@ -1541,10 +1569,10 @@ namespace EmpireGame
             double tileY = (MapScrollViewer.VerticalOffset + at.Y) / TILE_SIZE;
 
             HideAttackOdds();
-            ClearReticle();
             TILE_SIZE = tileSize;
             RecreateMapRenderer();
             RenderMap();
+            RefreshBombSight();
 
             MapScrollViewer.UpdateLayout();   // the canvas has its new size; offsets can now reach it
             MapScrollViewer.ScrollToHorizontalOffset(Math.Max(0, tileX * TILE_SIZE - at.X));
@@ -1742,6 +1770,10 @@ namespace EmpireGame
             if (isSelectingBomberTarget)
             {
                 HandleBomberTargetSelection(tilePos);
+                RefreshBombSight();
+                // A double-click on a valid target chooses it and launches
+                if (e.ClickCount == 2 && StartBombingRunButton.IsEnabled && _pendingBombTarget.HasValue && _pendingBombTarget.Value.Equals(tilePos))
+                    StartBombingRunButton_Click(this, new RoutedEventArgs());
                 return;
             }
 
@@ -2035,6 +2067,11 @@ namespace EmpireGame
         {
             HideAttackOdds();
             HideTileHint();
+            if (_bombHoverTile.HasValue)
+            {
+                _bombHoverTile = null;
+                RefreshBombSight();   // the card falls back to the chosen target
+            }
         }
 
         // --------- what is under the pointer ---------
@@ -2144,7 +2181,7 @@ namespace EmpireGame
                 AddHint($"{OwnerName(tile.OwnerId)}'s ground", null, MapRenderer.PlayerColor(tile.OwnerId));
             }
 
-            List<Unit> units = tile.Units.Where(u => !(u is Satellite)).ToList();
+            List<Unit> units = tile.Units.Where(u => !(u is Satellite) && !game.IsHiddenFrom(u, human.PlayerId)).ToList();
             if (units.Count > 0)
             {
                 Unit top = units[0];
@@ -2188,7 +2225,7 @@ namespace EmpireGame
             if (reach == 0) return;
 
             // The same order of precedence MoveUnit applies when the tile is right-clicked
-            Unit enemyUnit = target.Units.FirstOrDefault(u => u.OwnerId != unit.OwnerId && !(u is Satellite));
+            Unit enemyUnit = target.Units.FirstOrDefault(u => u.OwnerId != unit.OwnerId && !(u is Satellite) && !game.IsHiddenFrom(u, unit.OwnerId));
             bool enemyMine = target.Structure is Mine && target.Structure.OwnerId != unit.OwnerId && !(unit is Miner);
             bool enemyStronghold = (target.Structure is Base || target.Structure is City)
                                    && target.Structure.OwnerId != unit.OwnerId && target.Structure.Life > 0 && enemyUnit == null;
@@ -2196,6 +2233,7 @@ namespace EmpireGame
             if (enemyMine || enemyStronghold)
             {
                 if (reach > 1) return;
+                if (!game.CanAttackStructure(unit, out _)) return;
                 var (hitChance, average, most) = game.EstimateStructureAttack(unit, target.Structure);
                 string damage = hitChance <= 0 ? "cannot hurt it"
                               : most <= 1 ? "1 damage on a hit"
@@ -2211,7 +2249,12 @@ namespace EmpireGame
             if (enemyUnit is Spy spy && !spy.IsRevealed) return;   // it looks like an ordinary unit; give nothing away
 
             string blocked = null;
-            if (unit is Artillery artillery)
+            if (!game.CanAttack(unit, enemyUnit, out string notAllowed))
+            {
+                if (reach > 1) return;
+                blocked = notAllowed;
+            }
+            else if (unit is Artillery artillery)
             {
                 if (reach > 1)
                 {
@@ -2314,56 +2357,132 @@ namespace EmpireGame
 
             if (!isSelectingBomberTarget || bomberForMission == null) return;
 
-            Point pos = e.GetPosition(MapCanvas);
-            var tilePos = new TilePosition((int)(pos.X / TILE_SIZE), (int)(pos.Y / TILE_SIZE));
-            if (!game.Map.IsValidPosition(tilePos)) return;
-            if (tilePos.X == _lastReticleTile.X && tilePos.Y == _lastReticleTile.Y) return;
-            _lastReticleTile = tilePos;
+            if (!game.Map.IsValidPosition(hoverTile)) return;
+            if (_bombHoverTile.HasValue && _bombHoverTile.Value.Equals(hoverTile)) return;
+            _bombHoverTile = hoverTile;
+            RefreshBombSight();
+        }
 
-            // Remove old reticle
-            foreach (var el in _reticleElements) EffectsLayer.Children.Remove(el);
-            _reticleElements.Clear();
+        // ───────────────────────── Bombing mission targeting ─────────────────────────
 
-            // Check range
-            bool hasTanker = IncludeTankerCheckbox.IsChecked == true;
-            int effectiveRange = Bomber.EffectiveRangeTiles(bomberForMission, hasTanker);
-            // Chebyshev: aircraft ignore terrain, so A* path length == Chebyshev distance.
-            // This keeps the reticle in agreement with the acceptance check.
-            int dist = Math.Max(Math.Abs(tilePos.X - bomberForMission.Position.X), Math.Abs(tilePos.Y - bomberForMission.Position.Y));
-            bool inRange = dist <= effectiveRange;
-            var ringColor = inRange
-                ? System.Windows.Media.Brushes.Orange
-                : System.Windows.Media.Brushes.Red;
+        private int BombReach() =>
+            Bomber.EffectiveRangeTiles(bomberForMission, IncludeTankerCheckbox.IsChecked == true);
 
-            double cx = tilePos.X * TILE_SIZE + TILE_SIZE / 2.0;
-            double cy = tilePos.Y * TILE_SIZE + TILE_SIZE / 2.0;
-            double r = TILE_SIZE * 0.9;
-
-            // Outer ring
-            var ring = new System.Windows.Shapes.Ellipse
+        // Redraws the targeting picture from the current state; removes it when no mission
+        // is being planned. Safe to call at any time.
+        private void RefreshBombSight()
+        {
+            if (!isSelectingBomberTarget || bomberForMission == null || bomberForMission.Position.X < 0)
             {
-                Width = r * 2, Height = r * 2,
-                Stroke = ringColor, StrokeThickness = 2,
-                Fill = System.Windows.Media.Brushes.Transparent
-            };
-            Canvas.SetLeft(ring, cx - r); Canvas.SetTop(ring, cy - r);
+                _bombSight?.Clear();
+                return;
+            }
 
-            // Crosshair lines
-            double arm = TILE_SIZE * 0.7;
-            var hLine = new System.Windows.Shapes.Line { X1 = cx - arm, Y1 = cy, X2 = cx + arm, Y2 = cy, Stroke = ringColor, StrokeThickness = 1.5 };
-            var vLine = new System.Windows.Shapes.Line { X1 = cx, Y1 = cy - arm, X2 = cx, Y2 = cy + arm, Stroke = ringColor, StrokeThickness = 1.5 };
-
-            // Range label
-            var label = new TextBlock
+            var state = new BombSightState
             {
-                Text = inRange ? $"({tilePos.X},{tilePos.Y})" : "OUT OF RANGE",
-                Foreground = ringColor,
-                FontSize = 10, FontFamily = new System.Windows.Media.FontFamily("Consolas")
+                TileSize = TILE_SIZE, MapWidth = game.Map.Width, MapHeight = game.Map.Height,
+                Bomber = bomberForMission.Position, Range = BombReach(),
+                Hover = _bombHoverTile, Locked = _pendingBombTarget, Home = _bombHome
             };
-            Canvas.SetLeft(label, cx - 28); Canvas.SetTop(label, cy + r + 2);
+            TilePosition? described = _bombHoverTile ?? _pendingBombTarget;
+            if (described.HasValue)
+                DescribeBombTarget(described.Value, state);
 
-            _reticleElements.AddRange(new UIElement[] { ring, hLine, vLine, label });
-            foreach (var el in _reticleElements) EffectsLayer.Children.Add(el);
+            (_bombSight ??= new BombSight()).Draw(EffectsLayer, state);
+        }
+
+        // Fills in the card: what is on the tile as far as the player can see, how far it
+        // is, and what the strike is likely to do - from the estimates the strike itself uses.
+        private void DescribeBombTarget(TilePosition at, BombSightState state)
+        {
+            Brush plain = Brushes.Gainsboro, muted = new SolidColorBrush(Color.FromRgb(150, 162, 178));
+            Brush good = Brushes.LightGreen, warn = Brushes.Orange, bad = Brushes.Salmon;
+            Bomber bomber = bomberForMission;
+            Tile tile = game.Map.GetTile(at);
+            bool locked = _pendingBombTarget.HasValue && _pendingBombTarget.Value.Equals(at);
+
+            state.Title = $"{(locked ? "TARGET" : "Sight")}  ({at.X},{at.Y})";
+            int distance = Math.Max(Math.Abs(at.X - bomber.Position.X), Math.Abs(at.Y - bomber.Position.Y));
+            if (distance > state.Range)
+            {
+                state.Lines.Add(($"OUT OF RANGE: {distance} tiles, reach {state.Range}", bad));
+                if (IncludeTankerCheckbox.IsEnabled && IncludeTankerCheckbox.IsChecked != true
+                    && distance <= Bomber.EffectiveRangeTiles(bomber, true))
+                    state.Lines.Add(("In reach with the tanker", warn));
+                return;
+            }
+
+            int rounds = Math.Max(1, (int)Math.Ceiling(distance / bomber.MaxMovementPoints));
+            state.Lines.Add(($"{distance} tiles  \u00b7  about {rounds} round{(rounds == 1 ? "" : "s")} to reach", plain));
+
+            if (!IsVisibleToHuman(at))
+            {
+                state.Lines.Add(("Not in view: you cannot see what is there now", muted));
+                return;
+            }
+
+            int me = bomber.OwnerId;
+            bool anything = false;
+
+            if (tile.Structure != null)
+            {
+                Structure structure = tile.Structure;
+                anything = true;
+                if (structure.OwnerId == me)
+                {
+                    state.Lines.Add(($"Your own {structure.GetName()}", bad));
+                }
+                else
+                {
+                    state.Lines.Add(($"{structure.GetName()}  {structure.Life}/{structure.MaxLife}  ({OwnerName(structure.OwnerId)})", MapRenderer.PlayerBrush(structure.OwnerId)));
+                    var (hit, average, most) = game.EstimateStructureAttack(bomber, structure);
+                    state.Lines.Add((hit <= 0 ? "The bombs cannot hurt it"
+                        : $"Hit {hit:P0}  \u00b7  about {average:0.#} damage (up to {most})", hit <= 0 ? bad : good));
+                }
+            }
+
+            List<Unit> foes = tile.Units.Where(u => u.OwnerId != me && !game.IsHiddenFrom(u, me) && game.CanAttack(bomber, u, out _)).ToList();
+            if (foes.Count > 0)
+            {
+                anything = true;
+                Unit top = foes[0];
+                string name = top is Spy spy && !spy.IsRevealed ? "Army" : top.GetName();
+                string more = foes.Count > 1 ? $"  +{foes.Count - 1} more" : "";
+                state.Lines.Add(($"{name}  {top.Life}/{top.MaxLife}  ({OwnerName(top.OwnerId)}){more}", MapRenderer.PlayerBrush(top.OwnerId)));
+                Game.CombatOdds odds = game.EstimateCombat(bomber, top, bomber.Position);
+                state.Lines.Add(($"Destroy it {odds.DefenderDestroyed:P0}  \u00b7  lose the bomber {odds.AttackerDestroyed + odds.BothDestroyed:P0}",
+                    odds.DefenderDestroyed >= odds.AttackerDestroyed + odds.BothDestroyed ? good : warn));
+                if (AvailableEscortsList.SelectedItems.Count > 0)
+                    state.Lines.Add(("Escorts take the defenders' fire first", muted));
+            }
+            else if (tile.Units.Any(u => u.OwnerId == me && !(u is Satellite)) && tile.Structure == null)
+            {
+                anything = true;
+                state.Lines.Add(("Your own units", bad));
+            }
+
+            if (!anything)
+                state.Lines.Add(("Nothing here to bomb", muted));
+        }
+
+        // The tanker doubles the reach. A target chosen with it may be out of reach without it.
+        private void TankerChoiceChanged()
+        {
+            if (!isSelectingBomberTarget || bomberForMission == null) return;
+
+            BomberRangeText.Text = $"Range: {BombReach()} tiles" + (IncludeTankerCheckbox.IsChecked == true ? "  (with tanker)" : "");
+            if (_pendingBombTarget.HasValue)
+            {
+                TilePosition target = _pendingBombTarget.Value;
+                int distance = Math.Max(Math.Abs(target.X - bomberForMission.Position.X), Math.Abs(target.Y - bomberForMission.Position.Y));
+                if (distance > BombReach())
+                {
+                    _pendingBombTarget = null;
+                    StartBombingRunButton.IsEnabled = false;
+                    BombTargetText.Text = "— target out of reach without the tanker —";
+                }
+            }
+            RefreshBombSight();
         }
 
         private void SelectUnit(Unit unit)
@@ -3295,9 +3414,13 @@ namespace EmpireGame
 
             EscortHeaderText.Text = $"✈ Fighter Escorts ({_availableEscortUnits.Count} available)";
             isSelectingBomberTarget = true;
-            MapCanvas.Cursor = Cursors.Cross;
+            MapCanvas.Cursor = Cursors.None;   // the sight is the pointer
             BomberMissionPanel.Visibility = Visibility.Visible;
-            AddMessage("🎯 Click a target tile on the map, then press 'Start Bombing Run'.", MessageType.Info);
+            _bombHoverTile = null;
+            _bombHome = theBomber.GetNearestBase(game.Map, game.Players[theBomber.OwnerId])?.Position;
+            HideAttackOdds();
+            RefreshBombSight();
+            AddMessage("🎯 Move the sight over a target and click to choose it. Enter or a double-click launches, Esc cancels.", MessageType.Info);
         }
 
         /// <summary>
@@ -3841,7 +3964,8 @@ namespace EmpireGame
             }
 
             // Enemy units on this tile
-            List<Unit> enemyUnits = tile.Units.Where(u => u.OwnerId != game.CurrentPlayer.PlayerId && !(u is Satellite)).ToList();
+            List<Unit> enemyUnits = tile.Units.Where(u => u.OwnerId != game.CurrentPlayer.PlayerId && !(u is Satellite)
+                                                          && !game.IsHiddenFrom(u, game.CurrentPlayer.PlayerId)).ToList();
 
             if (enemyUnits.Count > 0)
             {
@@ -3973,9 +4097,9 @@ namespace EmpireGame
                     AddMessage("Move adjacent to the mine to attack it.", MessageType.Info);
                     return;
                 }
-                if (unit.Attack <= 0)
+                if (!game.CanAttackStructure(unit, out string noMineAttack))
                 {
-                    AddMessage("This unit can't attack a mine.", MessageType.Warning);
+                    AddMessage(noMineAttack, MessageType.Warning);
                     return;
                 }
                 // An attack spends the unit's whole move, so a unit with none left has
@@ -4022,9 +4146,9 @@ namespace EmpireGame
                     AddMessage("Move adjacent to the structure to attack it.", MessageType.Info);
                     return;
                 }
-                if (unit.Attack <= 0)
+                if (!game.CanAttackStructure(unit, out string noStructureAttack))
                 {
-                    AddMessage("This unit cannot attack structures.", MessageType.Warning);
+                    AddMessage(noStructureAttack, MessageType.Warning);
                     return;
                 }
                 // Same rule as mines above: one structure attack per turn per unit.
@@ -4094,6 +4218,13 @@ namespace EmpireGame
                 // Chebyshev distance — adjacency is 8-directional everywhere in the game
                 int attackDistance = Math.Max(Math.Abs(unit.Position.X - destination.X),
                                               Math.Abs(unit.Position.Y - destination.Y));
+
+                // Unarmed units, and the submarine rules (see Game.CanAttack)
+                if (!game.CanAttack(unit, enemyUnit, out string notAllowed))
+                {
+                    AddMessage(notAllowed, MessageType.Warning);
+                    return;
+                }
 
                 if (unit is Artillery artilleryUnit)
                 {
@@ -4634,7 +4765,7 @@ namespace EmpireGame
 
             // Only what the player could see: a step counts if either end is in view
             bool Seen((TilePosition From, TilePosition To) step) => IsVisibleToHuman(step.From) || IsVisibleToHuman(step.To);
-            List<Unit> shown = order.Where(u => steps[u].Any(Seen)).ToList();
+            List<Unit> shown = order.Where(u => steps[u].Any(Seen) && !game.IsHiddenFrom(u, 0)).ToList();
             if (shown.Count == 0)
                 return;
 
@@ -5034,30 +5165,25 @@ namespace EmpireGame
 
         private void HandleBomberTargetSelection(TilePosition targetPos)
         {
-            bool hasTanker = IncludeTankerCheckbox.IsChecked == true;
-            int effectiveRange = Bomber.EffectiveRangeTiles(bomberForMission, hasTanker);
-
+            int effectiveRange = BombReach();
             List<TilePosition> path = game.Map.FindPath(bomberForMission.Position, targetPos, bomberForMission);
 
+            // A click that cannot be a target leaves the target already chosen as it was
             if (path.Count == 0)
             {
-                BombTargetText.Text = "— no valid path —";
-                StartBombingRunButton.IsEnabled = false;
+                AddMessage("The bomber has no path to that tile.", MessageType.Warning);
                 return;
             }
-
             // Path includes the start tile, so the number of steps is Count - 1
             if (path.Count - 1 > effectiveRange)
             {
-                BombTargetText.Text = $"({targetPos.X},{targetPos.Y}) — OUT OF RANGE";
-                StartBombingRunButton.IsEnabled = false;
+                AddMessage($"({targetPos.X},{targetPos.Y}) is out of range: {path.Count - 1} tiles, reach {effectiveRange}.", MessageType.Warning);
                 return;
             }
 
-            // Store as confirmed target
             _pendingBombTarget = targetPos;
             bomberForMission.FlightPath = path;
-            BombTargetText.Text = $"({targetPos.X},{targetPos.Y}) ✓  [{path.Count} tiles]";
+            BombTargetText.Text = $"({targetPos.X},{targetPos.Y}) ✓  [{path.Count - 1} tiles]  Enter to launch";
             StartBombingRunButton.IsEnabled = true;
         }
 
@@ -5335,9 +5461,9 @@ namespace EmpireGame
 
         private void ClearReticle()
         {
-            foreach (var el in _reticleElements) EffectsLayer.Children.Remove(el);
-            _reticleElements.Clear();
-            _lastReticleTile = new TilePosition(-1, -1);
+            _bombSight?.Clear();
+            _bombHoverTile = null;
+            _bombHome = null;
         }
 
         private void CancelBombingRunButton_Click(object sender, RoutedEventArgs e)
@@ -5691,14 +5817,21 @@ namespace EmpireGame
 
             if (submarine.IsSubmerged)
             {
-                SubmarineStatusText.Text = "🌊 Status: Submerged (Stealth Active)";
+                string air = submarine.AirLeft <= 1 ? "must surface next round" : $"air for {submarine.AirLeft} more rounds";
+                SubmarineStatusText.Text = $"Submerged: hidden from the enemy, {air}. Destroyers within {Game.SonarRange} tiles and anything alongside can still find it.";
                 SubmarineStatusText.Foreground = System.Windows.Media.Brushes.Cyan;
+            }
+            else if (submarine.AirLeft <= 0)
+            {
+                SubmarineStatusText.Text = "Surfaced: out of air. It can dive again next round.";
+                SubmarineStatusText.Foreground = System.Windows.Media.Brushes.Orange;
             }
             else
             {
-                SubmarineStatusText.Text = "⚠ Status: Surfaced (Vulnerable)";
-                SubmarineStatusText.Foreground = System.Windows.Media.Brushes.Red;
+                SubmarineStatusText.Text = $"Surfaced: visible to the enemy. Can stay under for {submarine.AirLeft} round(s). Attacking brings it up.";
+                SubmarineStatusText.Foreground = System.Windows.Media.Brushes.Orange;
             }
+            SubmarineStatusText.TextWrapping = TextWrapping.Wrap;
         }
 
         private void UpdateCarrierDisplay(Carrier carrier)
@@ -5843,13 +5976,12 @@ namespace EmpireGame
 
         private void UpdatePatrolBoatDisplay(PatrolBoat patrolBoat)
         {
-            // Check if in deep water
+            // The same test the engine applies (Tile.GetMovementCost, Game.FightingToughness)
             Tile tile = game.Map.GetTile(patrolBoat.Position);
-            bool isDeepWater = !tile.IsCoastalWater(game.Map) && tile.Terrain == TerrainType.Ocean;
-
-            if (isDeepWater)
+            if (tile != null && tile.Terrain == TerrainType.Ocean)
             {
-                PatrolBoatWarningText.Text = "⚠ DEEP WATER PENALTY: -40% Toughness & Movement";
+                PatrolBoatWarningText.Text = $"Deep water: each tile costs {PatrolBoat.DeepWaterMoveCost} movement and Toughness counts {PatrolBoat.DeepWaterToughness:P0}";
+                PatrolBoatWarningText.TextWrapping = TextWrapping.Wrap;
                 PatrolBoatWarningText.Visibility = Visibility.Visible;
             }
         }
@@ -5860,35 +5992,11 @@ namespace EmpireGame
             ArtilleryRangeText.Visibility = Visibility.Visible;
         }
 
+        // This used to say the gun could only fire near a base, which no rule ever enforced.
         private void UpdateAntiAircraftDisplay(AntiAircraft antiAircraft)
         {
-            // Check proximity to friendly base
-            bool nearBase = false;
-            foreach (Structure structure in game.CurrentPlayer.Structures)
-            {
-                if (structure is Base || structure is City)
-                {
-                    int distance = Math.Abs(antiAircraft.Position.X - structure.Position.X) +
-                                 Math.Abs(antiAircraft.Position.Y - structure.Position.Y);
-                    if (distance <= 2)
-                    {
-                        nearBase = true;
-                        break;
-                    }
-                }
-            }
-
-            if (nearBase)
-            {
-                AntiAircraftProximityText.Text = "✓ Within Range of Base (Can Attack Aircraft)";
-                AntiAircraftProximityText.Foreground = System.Windows.Media.Brushes.LimeGreen;
-            }
-            else
-            {
-                AntiAircraftProximityText.Text = "⚠ Too Far From Base (Cannot Attack)";
-                AntiAircraftProximityText.Foreground = System.Windows.Media.Brushes.Red;
-            }
-
+            AntiAircraftProximityText.Text = "Strong against aircraft, attacking or attacked";
+            AntiAircraftProximityText.Foreground = System.Windows.Media.Brushes.LimeGreen;
             AntiAircraftProximityText.Visibility = Visibility.Visible;
         }
 
@@ -6128,13 +6236,23 @@ namespace EmpireGame
         }
         private void ToggleSubmergeButton_Click(object sender, RoutedEventArgs e)
         {
-            if (selectedUnit is Submarine submarine)
+            if (selectedUnit is Submarine submarine && IsHumanInputAllowed())
             {
-                submarine.IsSubmerged = !submarine.IsSubmerged;
+                if (submarine.IsSubmerged)
+                {
+                    game.Surface(submarine);
+                    AddMessage($"Submarine surfaced at ({submarine.Position.X},{submarine.Position.Y}). Air for {submarine.AirLeft} more round(s) if it dives again this round.", MessageType.Info);
+                }
+                else if (game.Submerge(submarine, out string reason))
+                {
+                    AddMessage($"Submarine submerged at ({submarine.Position.X},{submarine.Position.Y}): hidden from the enemy, air for {submarine.AirLeft} round(s).", MessageType.Info);
+                }
+                else
+                {
+                    AddMessage(reason, MessageType.Warning);
+                }
                 UpdateSubmarineDisplay(submarine);
-                MessageDialog.Show(this,
-                    submarine.IsSubmerged ? "Submarine submerged." : "Submarine surfaced.",
-                    "Submarine");
+                RenderMap();
             }
         }
 
@@ -6523,6 +6641,18 @@ namespace EmpireGame
             if (_aiReplayRunning && (e.Key == Key.Space || e.Key == Key.Escape))
             {
                 _skipAiReplay = true;
+                e.Handled = true;
+                return;
+            }
+
+            // While a bombing target is being chosen, Enter launches and Esc cancels. Enter is
+            // taken here even with no target yet, or it would end the turn.
+            if (isSelectingBomberTarget && !IsTypingTarget(Keyboard.FocusedElement) && (e.Key == Key.Enter || e.Key == Key.Escape))
+            {
+                if (e.Key == Key.Escape)
+                    CancelMissionButton_Click(this, new RoutedEventArgs());
+                else if (StartBombingRunButton.IsEnabled)
+                    StartBombingRunButton_Click(this, new RoutedEventArgs());
                 e.Handled = true;
                 return;
             }
@@ -7256,6 +7386,43 @@ namespace EmpireGame
 
         /// <summary>The game behind this window, for the developer preview switches.</summary>
         internal Game PreviewGame => game;
+
+        // For the preview still: a bomber beside the first city, an enemy base a few tiles
+        // off, the sight over a second tile and the base chosen as the target.
+        internal void PrepareBombSightPreview(int reachForPreview)
+        {
+            Player human = game.Players[0];
+            Structure home = human.Structures.First(st => st is City || st is Base);
+            var bomber = new Bomber { UnitId = game.NextUnitId(), OwnerId = 0, Position = game.FindAdjacentEmptyTile(home.Position, new Bomber()) };
+            // A short reach for the still, so the dimmed area and its edge are in the picture
+            bomber.MaxFuel = bomber.Fuel = Math.Max(2, 2 * reachForPreview / (int)bomber.MaxMovementPoints);
+            human.Units.Add(bomber);
+            game.Map.GetTile(bomber.Position).Units.Add(bomber);
+
+            var site = new TilePosition(Math.Min(game.Map.Width - 2, home.Position.X + 5), Math.Max(1, home.Position.Y - 3));
+            game.Map.GetTile(site).Terrain = TerrainType.Plains;
+            Structure enemyBase = game.CreateStructure(typeof(Base), site, 1);
+            game.Players[1].Structures.Add(enemyBase);
+            game.Map.GetTile(site).Structure = enemyBase;
+            var guard = new Tank { UnitId = game.NextUnitId(), OwnerId = 1, Position = new TilePosition(site.X - 2, site.Y + 3) };
+            game.Map.GetTile(guard.Position).Terrain = TerrainType.Plains;
+            game.Players[1].Units.Add(guard);
+            game.Map.GetTile(guard.Position).Units.Add(guard);
+            for (int dx = -9; dx <= 9; dx++)
+                for (int dy = -9; dy <= 9; dy++)
+                {
+                    var seen = new TilePosition(site.X + dx, site.Y + dy);
+                    if (game.Map.IsValidPosition(seen)) human.FogOfWar[seen] = VisibilityLevel.Visible;
+                }
+
+            SelectUnit(bomber);
+            BombingRunButton_Click(this, new RoutedEventArgs());
+            HandleBomberTargetSelection(site);
+            _bombHoverTile = guard.Position;
+            RenderMap();
+            RefreshBombSight();
+            CenterOnPosition(site);
+        }
 
         private void AfterUpgrade()
         {
