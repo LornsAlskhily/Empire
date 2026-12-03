@@ -110,6 +110,14 @@ until it is given a row there):
 - *Patrol boats* are coastal craft: on `TerrainType.Ocean` a tile costs `PatrolBoat.DeepWaterMoveCost` (1.5) and
   Toughness counts at `DeepWaterToughness` (0.6) in `Game.GetCombatTerms`.
 
+**Civic upgrades** (`Services/CivicUpgrades.cs`, the one place for costs and effects; the window, the help
+screen and the AI all read it). Each is bought with a structure's populace and may not take it below 1. Balance
+points that were set deliberately: Housing costs 15 so that +0.5 a round pays for itself in 30 rounds; Repair
+restores `RepairAmount` (20), not everything, and is refused while the structure is under attack (`CanRepair`,
+the same rule natural healing follows). The AI (`HandleCivicUpgrades`) buys one upgrade per structure per turn
+from a per-playstyle list and saves for a one-time upgrade before conscripting. The effects and the AI's
+purchases are checked in `--self-test`.
+
 **Next Unit and planned routes**: `Game.UnitsToVisit(player)` is the one list the Next Unit button, its count
 and Space step through. A unit with an automatic order (`Game.HasPlannedRoute`: waypoint, patrol, return to
 base, bombing run) is left out while any other unit is still waiting for an order, and offered once none is.

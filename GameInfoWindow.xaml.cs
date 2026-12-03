@@ -214,12 +214,12 @@ namespace EmpireGame
 
             var structureUpgrades = new[]
             {
-                ("🏭  Industry",    $"{CivicUpgrades.CostIndustry} 👥",    "+1.25% production per turn"),
+                ("🏭  Industry",    $"{CivicUpgrades.CostIndustry} 👥",    "+12.5% production (shows when several units are queued)"),
                 ("🧱  Fortify",     $"{CivicUpgrades.CostFortify} 👥",     "+5 max structure HP"),
                 ("🗼  Watchtower",  $"{CivicUpgrades.CostWatchtower} 👥",  "+1 tile vision range"),
                 ("🏘️  Housing",    $"{CivicUpgrades.CostHousing} 👥",     "+0.5 populace growth per turn"),
                 ("🏦  Treasury",   $"{CivicUpgrades.CostTreasury} 👥",    "+1 gold income per turn"),
-                ("🔧  Repair",     $"{CivicUpgrades.CostRepair} 👥",      "Instantly restore structure to full HP"),
+                ("🔧  Repair",     $"{CivicUpgrades.CostRepair} 👥",      $"Restore up to {CivicUpgrades.RepairAmount} HP. Not while under attack"),
                 ("🪖  Conscript",  $"{CivicUpgrades.CostConscript} 👥",   "Immediately deploy 1 Army to an adjacent tile"),
             };
 
