@@ -1516,8 +1516,8 @@ namespace EmpireGame
 
             string attackerOwnerName  = attackerOwner?.Name ?? "Unknown";
             string defenderOwnerName  = defenderOwner?.Name ?? "Unknown";
-            string attackerUnitName   = (attacker.IsVeteran ? "veteran " : "") + attacker.GetName().ToLower();
-            string defenderUnitName   = (defender.IsVeteran ? "veteran " : "") + defender.GetName().ToLower();
+            string attackerUnitName   = (attacker.IsElite ? "elite " : attacker.IsVeteran ? "veteran " : "") + attacker.GetName().ToLower();
+            string defenderUnitName   = (defender.IsElite ? "elite " : defender.IsVeteran ? "veteran " : "") + defender.GetName().ToLower();
 
             if (defenderOwner != null && !defenderOwner.IsAI)
                 game.PendingCombatReplays.Enqueue(combatResult);

@@ -368,9 +368,7 @@ namespace EmpireGame
                     combatResult.DefenderWon = false;
 
                     // Nor does the promotion that verdict carried: nobody won this fight.
-                    combatResult.Attacker.IsVeteran = combatResult.AttackerWasVeteran;
-                    if (combatResult.Defender != null)
-                        combatResult.Defender.IsVeteran = combatResult.DefenderWasVeteran;
+                    combatResult.UndoPromotions();
                 }
             }
 

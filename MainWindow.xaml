@@ -277,6 +277,9 @@
 
                         <TextBlock x:Name="TileBridgeText" Text="🌉 Bridge" Foreground="SandyBrown" Margin="0,0,0,10" Visibility="Collapsed"/>
 
+                        <!-- Supply lines crossing this tile, filled in code -->
+                        <StackPanel x:Name="TileSupplyPanel" Visibility="Collapsed" Margin="0,0,0,10"/>
+
                         <StackPanel x:Name="EnemyUnitsPanel" Visibility="Collapsed" Margin="0,10,0,0">
                             <TextBlock Text="Enemy Units:" FontWeight="Bold" Foreground="Red" Margin="0,0,0,5"/>
                             <ListBox x:Name="EnemyUnitsList" Height="100"/>
@@ -295,9 +298,11 @@
                                 Background="#33FFD43B" BorderBrush="#FFD43B" BorderThickness="1" Margin="0,0,0,7">
                             <StackPanel Orientation="Horizontal">
                                 <Path Data="{StaticResource Icon.Medal}" Fill="#FFD43B" Width="11" Height="11" Stretch="Uniform" VerticalAlignment="Center"/>
-                                <TextBlock Text="VETERAN" FontSize="10" FontWeight="Bold" Foreground="#FFD43B" Margin="5,0,0,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="VeteranBadgeText" Text="VETERAN" FontSize="10" FontWeight="Bold" Foreground="#FFD43B" Margin="5,0,0,0" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Border>
+                        <TextBlock x:Name="ExperienceText" Visibility="Collapsed" Foreground="{StaticResource TextMutedBrush}" FontSize="11"
+                                   HorizontalAlignment="Center" Margin="0,0,0,6"/>
                         <!-- Power and Toughness as rows of pips, built in code -->
                         <StackPanel x:Name="UnitStatsPanel" HorizontalAlignment="Center" Margin="0,0,0,5"/>
                         <StackPanel x:Name="RoutePanel" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,5">
