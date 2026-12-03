@@ -36,6 +36,17 @@ namespace EmpireGame
         public const int FormatVersion = 1;
         public const string FileFilter = "Empire saved game (*.empire.json)|*.empire.json|All files (*.*)|*.*";
 
+        /// <summary>Where saved games are kept: Documents\Empire Saves, created on first use.</summary>
+        public static string SaveFolder
+        {
+            get
+            {
+                string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Empire Saves");
+                Directory.CreateDirectory(folder);
+                return folder;
+            }
+        }
+
         /// <summary>What a save file holds besides the game itself.</summary>
         public sealed class Loaded
         {

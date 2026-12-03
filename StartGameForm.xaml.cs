@@ -6,6 +6,13 @@ namespace EmpireGame
     public partial class StartGameForm : Window
     {
         public GameSettings Settings { get; private set; }
+
+        /// <summary>
+        /// Set when the player chose a saved game instead of starting a new one. The dialog
+        /// then closes as accepted with Settings left null; the caller checks this first.
+        /// </summary>
+        public SaveGame.Loaded LoadedGame { get; private set; }
+        public string LoadedFileName { get; private set; }
         private List<ComboBox> aiPersonalityComboBoxes = new List<ComboBox>();
 
         public StartGameForm()
@@ -314,6 +321,32 @@ namespace EmpireGame
             DialogResult = true;
             Close();
         }
+        private void LoadSavedButton_Click(object sender, RoutedEventArgs e)
+        {
+            var dialog = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "Load Game",
+                Filter = SaveGame.FileFilter,
+                InitialDirectory = SaveGame.SaveFolder
+            };
+            if (dialog.ShowDialog(this) != true)
+                return;   // back to the form; nothing chosen
+
+            try
+            {
+                LoadedGame = SaveGame.Load(dialog.FileName);
+            }
+            catch (System.Exception ex)
+            {
+                MessageBox.Show($"That file could not be loaded.\n\n{ex.Message}", "Load Game", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;   // the form stays open: pick another file or start a new game
+            }
+
+            LoadedFileName = System.IO.Path.GetFileName(dialog.FileName);
+            DialogResult = true;
+            Close();
+        }
+
         private void CancelButton_Click(object sender, RoutedEventArgs e)
         {
             DialogResult = false;

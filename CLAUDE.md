@@ -110,6 +110,23 @@ until it is given a row there):
 - *Patrol boats* are coastal craft: on `TerrainType.Ocean` a tile costs `PatrolBoat.DeepWaterMoveCost` (1.5) and
   Toughness counts at `DeepWaterToughness` (0.6) in `Game.GetCombatTerms`.
 
+**Aircraft paths**: `Map.FindPath` returns `Map.StraightLine` for an `AirUnit` with no search, because no tile
+costs an aircraft more than 1 or refuses it. If aircraft are ever given something to avoid, that shortcut has to
+go back to the search.
+
+**Experience**: a unit that destroys an armed enemy and survives gains `Game.ExperienceFor` (1 to 3: one more
+than the difference in Power + Toughness; 0 for an unarmed loser), attacker or defender alike. A fight both
+survive, and any hit on a structure, earns nothing. At `Unit.VeteranAt` (3) it is a veteran (+5 on its combat
+roll, as before); at `Unit.EliteAt` (6) it is elite and `Attack` and `Defense` are each raised by 1, once.
+`Game.AwardExperience` is the only place that promotes. The combat window precomputes a fight, so a fight the
+player breaks off calls `CombatResult.UndoPromotions`, which must undo anything a promotion changes.
+
+**Supply lines**: a mine pays only while `IsConnected` (a land route to one of its owner's bases or cities, with
+no enemy sapper *disrupting* on it; an enemy unit merely standing on the route does not cut it) and while the
+structure at the far end is not under full siege. `Game.SupplyLinesThrough(tile, viewer)` lists the lines
+crossing a tile that a player knows about (their own, and those of enemy mines they can see) with destination,
+cause of a cut and whether it is delivering; the tile panel and the hover strip show it.
+
 **Civic upgrades** (`Services/CivicUpgrades.cs`, the one place for costs and effects; the window, the help
 screen and the AI all read it). Each is bought with a structure's populace and may not take it below 1. Balance
 points that were set deliberately: Housing costs 15 so that +0.5 a round pays for itself in 30 rounds; Repair
@@ -153,7 +170,9 @@ fails there. The turn-resolution queues (`ProductionMessages`, `PendingCombatRep
 `CompletedBases`, `CompletedBridges`) are not saved; the buttons refuse unless it is the player's turn and
 nothing is animating. Private state other than the id counters (`Game.IdCounters`) is not saved either, and the
 AI controller is rebuilt on load, so it must keep nothing between turns that the game does not hold.
-`MainWindow.InstallLoadedGame` is the counterpart of `InitializeGame` for a loaded game.
+`MainWindow.InstallLoadedGame` is the counterpart of `InitializeGame` for a loaded game. The Start Game form has a
+Load Saved Game button too: it sets `StartGameForm.LoadedGame` and closes as accepted, and `MainWindow.StartFrom`
+(used at start-up and by New Game) installs it instead of generating a map.
 
 **Sapper building**: Sappers construct Bases and Bridges over multiple turns via `Game.ProcessSapperBuilding()` — check here when changing construction rules.
 

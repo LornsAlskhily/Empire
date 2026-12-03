@@ -86,8 +86,7 @@ namespace EmpireGame
             StartGameForm startForm = new StartGameForm();
             if (startForm.ShowDialog() == true)
             {
-                gameSettings = startForm.Settings;
-                InitializeGame();
+                StartFrom(startForm);
             }
             else
             {
@@ -2203,9 +2202,13 @@ namespace EmpireGame
                 // An enemy spy still in disguise reads as the Army it appears to be
                 string name = top is Spy spy && !spy.IsRevealed && top.OwnerId != human.PlayerId ? "Army" : top.GetName();
                 string more = units.Count > 1 ? $"  +{units.Count - 1} more" : "";
-                AddHint($"{name}{(top.IsVeteran ? " (veteran)" : "")}  {top.Life}/{top.MaxLife}  ({OwnerName(top.OwnerId)}){more}",
+                AddHint($"{name}{(top.IsElite ? " (elite)" : top.IsVeteran ? " (veteran)" : "")}  {top.Life}/{top.MaxLife}  ({OwnerName(top.OwnerId)}){more}",
                     null, MapRenderer.PlayerColor(top.OwnerId));
             }
+
+            foreach (Game.SupplyLineInfo line in game.SupplyLinesThrough(position, human))
+                AddHint($"{ResourceRegistry.Get(line.Mine.Resource).DisplayName} supply line{(line.Delivering ? "" : " (cut)")}",
+                    null, MapRenderer.PlayerColor(line.Mine.OwnerId));
 
             if (tile.Units.Any(u => u is Satellite))
                 AddHint("satellite overhead", muted);
@@ -2520,6 +2523,23 @@ namespace EmpireGame
             UnitNameText.Text = unit.GetName();
             UnitStatsText.Text = $"Power: {unit.Power} | Toughness: {unit.Toughness}";
             VeteranBadge.Visibility = unit.IsVeteran ? Visibility.Visible : Visibility.Collapsed;
+            VeteranBadgeText.Text = unit.IsElite ? "ELITE" : "VETERAN";
+            VeteranBadge.ToolTip = unit.IsElite ? "Elite: +5 in combat, +1 Power and +1 Toughness (already in the figures below)"
+                                                : "Veteran: +5 in combat";
+
+            // How far along it is. Unarmed units never fight, so they have nothing to show.
+            if (unit.Attack <= 0 && !unit.IsVeteran || unit is Satellite || unit.IsElite)
+            {
+                ExperienceText.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                int shown = unit.IsVeteran ? Math.Max(unit.Experience, Unit.VeteranAt) : unit.Experience;
+                ExperienceText.Text = unit.IsVeteran
+                    ? $"Experience {shown} of {Unit.EliteAt} to elite"
+                    : $"Experience {shown} of {Unit.VeteranAt} to veteran";
+                ExperienceText.Visibility = Visibility.Visible;
+            }
             UnitStatsPanel.Children.Clear();
             UnitStatsPanel.Children.Add(MakeStatRow("Power", unit.Power, System.Windows.Media.Color.FromRgb(255, 138, 92)));
             UnitStatsPanel.Children.Add(MakeStatRow("Toughness", unit.Toughness, System.Windows.Media.Color.FromRgb(108, 180, 255)));
@@ -3905,6 +3925,62 @@ namespace EmpireGame
             CircularParkButton.Visibility = Visibility.Collapsed;
         }
 
+        // The supply lines crossing a tile: whose each is, what it carries, where it runs
+        // from and to, and whether it is delivering. Limited to what the player knows
+        // (Game.SupplyLinesThrough).
+        private void ShowTileSupplyLines(TilePosition tilePos)
+        {
+            TileSupplyPanel.Children.Clear();
+            Player human = game.Players[0];
+            List<Game.SupplyLineInfo> lines = game.SupplyLinesThrough(tilePos, human);
+            TileSupplyPanel.Visibility = lines.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (lines.Count == 0) return;
+
+            Brush muted = (Brush)FindResource("TextMutedBrush");
+            TileSupplyPanel.Children.Add(new TextBlock
+            {
+                Text = lines.Count == 1 ? "Supply line" : $"Supply lines ({lines.Count})",
+                FontWeight = FontWeights.Bold, Foreground = Brushes.White, Margin = new Thickness(0, 0, 0, 3)
+            });
+
+            foreach (Game.SupplyLineInfo line in lines)
+            {
+                Mine mine = line.Mine;
+                bool mine_ = mine.OwnerId == human.PlayerId;
+                ResourceDefinition resource = ResourceRegistry.Get(mine.Resource);
+                string whose = mine_ ? "Yours" : OwnerName(mine.OwnerId);
+
+                TileSupplyPanel.Children.Add(new TextBlock
+                {
+                    Text = $"{whose}: {resource.DisplayName}, {line.YieldPerTurn:0.##} a round",
+                    Foreground = GetPlayerBrush(mine.OwnerId), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap
+                });
+
+                string to = line.Destination != null ? line.Destination.GetName() : "nowhere";
+                int step = mine.SupplyPath.IndexOf(tilePos) + 1;
+                TileSupplyPanel.Children.Add(new TextBlock
+                {
+                    Text = $"From the mine at ({mine.Position.X},{mine.Position.Y}) to {to}  \u00b7  tile {step} of {mine.SupplyPath.Count}",
+                    Foreground = muted, FontSize = 11, TextWrapping = TextWrapping.Wrap
+                });
+
+                string status;
+                Brush colour;
+                if (line.Delivering) { status = "Delivering"; colour = Brushes.LightGreen; }
+                else if (line.CutBy != null)
+                {
+                    status = $"CUT by a sapper at ({line.CutBy.Position.X},{line.CutBy.Position.Y}): nothing is delivered";
+                    colour = Brushes.Salmon;
+                }
+                else if (line.DestinationBesieged) { status = $"Blocked: {to} is under siege, nothing is delivered"; colour = Brushes.Orange; }
+                else { status = "Cut: nothing is delivered"; colour = Brushes.Salmon; }
+                TileSupplyPanel.Children.Add(new TextBlock
+                {
+                    Text = status, Foreground = colour, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 5)
+                });
+            }
+        }
+
         private void SelectTile(TilePosition tilePos)
         {
             selectedUnit = null;
@@ -3987,6 +4063,8 @@ namespace EmpireGame
             {
                 TileBridgeText.Visibility = Visibility.Collapsed;
             }
+
+            ShowTileSupplyLines(tilePos);
 
             // Enemy units on this tile
             List<Unit> enemyUnits = tile.Units.Where(u => u.OwnerId != game.CurrentPlayer.PlayerId && !(u is Satellite)
@@ -4958,7 +5036,7 @@ namespace EmpireGame
 
             foreach (Unit unit in units)
             {
-                string unitInfo = $"{unit.GetName()} ({(unit.IsVeteran ? "Veteran" : "Regular")}) - " +
+                string unitInfo = $"{unit.GetName()} ({unit.RankName}) - " +
                                  $"Life: {unit.Life}/{unit.MaxLife}, Moves: {unit.MovementPoints:F1}/{unit.MaxMovementPoints}";
 
                 if (unit is AirUnit airUnit)
@@ -5706,17 +5784,6 @@ namespace EmpireGame
 
         // ───────────────────────── Save and load ─────────────────────────
 
-        private static string SaveFolder
-        {
-            get
-            {
-                string folder = System.IO.Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Empire Saves");
-                System.IO.Directory.CreateDirectory(folder);
-                return folder;
-            }
-        }
-
         // A game is saved between the player's own actions. In the middle of an AI turn, a
         // move animation or a satellite placement the engine holds half-finished work in
         // queues that the save file does not carry.
@@ -5741,7 +5808,7 @@ namespace EmpireGame
             {
                 Title = "Save Game",
                 Filter = SaveGame.FileFilter,
-                InitialDirectory = SaveFolder,
+                InitialDirectory = SaveGame.SaveFolder,
                 FileName = $"{gameSettings.CommanderName} turn {game.TurnNumber}.empire.json",
                 AddExtension = false,
                 OverwritePrompt = true
@@ -5769,7 +5836,7 @@ namespace EmpireGame
             {
                 Title = "Load Game",
                 Filter = SaveGame.FileFilter,
-                InitialDirectory = SaveFolder
+                InitialDirectory = SaveGame.SaveFolder
             };
             if (dialog.ShowDialog(this) != true)
                 return;
@@ -5829,12 +5896,19 @@ namespace EmpireGame
             UpdateResourceDisplay();
             UpdateZoomDisplay();
 
-            // Open on the player's own territory rather than wherever the last game was looking
-            Player human = game.Players[0];
-            if (human.Structures.Count > 0)
-                CenterOnPosition(human.Structures[0].Position);
-            else if (human.Units.Count > 0)
-                CenterOnPosition(human.Units[0].Position);
+            // Open on the player's own territory rather than wherever the last game was looking.
+            // Deferred: when the game is loaded from the start form the window has not been
+            // laid out yet, and the map cannot be scrolled until it has a size.
+            Game installed = game;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!ReferenceEquals(game, installed)) return;
+                Player human = game.Players[0];
+                if (human.Structures.Count > 0)
+                    CenterOnPosition(human.Structures[0].Position);
+                else if (human.Units.Count > 0)
+                    CenterOnPosition(human.Units[0].Position);
+            }), System.Windows.Threading.DispatcherPriority.Loaded);
         }
 
         private void UpdateSubmarineDisplay(Submarine submarine)
@@ -6400,10 +6474,22 @@ namespace EmpireGame
             StartGameForm startForm = new StartGameForm();
             if (startForm.ShowDialog() == true)
             {
-                gameSettings = startForm.Settings;
-                InitializeGame();
+                StartFrom(startForm);
                 EnableGameControls();
             }
+        }
+
+        // The start form ends one of two ways: settings for a new game, or a saved game to
+        // carry on with.
+        private void StartFrom(StartGameForm startForm)
+        {
+            if (startForm.LoadedGame != null)
+            {
+                InstallLoadedGame(startForm.LoadedGame, startForm.LoadedFileName);
+                return;
+            }
+            gameSettings = startForm.Settings;
+            InitializeGame();
         }
         private void UpdateEndTurnButtonImage()
         {

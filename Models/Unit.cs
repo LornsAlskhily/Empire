@@ -9,7 +9,25 @@
     public int MaxLife { get; set; }
     public int Attack { get; set; }
     public int Defense { get; set; }
+    /// <summary>Experience at which a unit becomes a veteran, and at which it becomes elite.</summary>
+    public const int VeteranAt = 3, EliteAt = 6;
+
+    /// <summary>
+    /// Earned by destroying armed enemies (Game.AwardExperience): 1 to 3 a kill, more for a
+    /// stronger opponent, nothing for an unarmed one. Stops at EliteAt.
+    /// </summary>
+    public int Experience { get; set; }
+
+    /// <summary>Experience of VeteranAt or more: +5 on its combat roll.</summary>
     public bool IsVeteran { get; set; }
+
+    /// <summary>
+    /// Experience of EliteAt: the veteran bonus, and +1 Power and +1 Toughness, which were
+    /// added to Attack and Defense when the unit was promoted.
+    /// </summary>
+    public bool IsElite { get; set; }
+
+    public string RankName => IsElite ? "Elite" : IsVeteran ? "Veteran" : "Regular";
     public Orders CurrentOrders { get; set; }
     public bool IsSkippedThisTurn { get; set; }
     public bool IsOnSentry { get; set; }

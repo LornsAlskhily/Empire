@@ -46,6 +46,9 @@ namespace EmpireGame
             Section("Next Unit leaves units on a route until last", RoutedUnitsComeLast);
             Section("Civic upgrades do what they say, and no more", CivicUpgradeEffects);
             Section("The AI buys civic upgrades", AiCivicUpgrades);
+            Section("Aircraft fly in a straight line", AirPaths);
+            Section("Experience, veterans and elites", ExperienceRules);
+            Section("Supply lines through a tile", SupplyLineInfoOnTiles);
             Section("A map seed gives the same map again", SeededMaps);
             Section("Save and load", SaveRoundTrip);
 
@@ -855,6 +858,161 @@ namespace EmpireGame
             done.game.CurrentPlayerIndex = 1;
             new AIController(done.game).ExecuteAITurn(done.ai);
             Check(done.ai.Units.Count > before, "once it has its upgrades it spends spare populace on conscripts");
+        }
+
+        private static void AirPaths()
+        {
+            // Mountains and water in the way make no difference to an aircraft
+            var map = new Map(40, 30);
+            for (int x = 0; x < 40; x++)
+                for (int y = 0; y < 30; y++)
+                    map.GetTile(new TilePosition(x, y)).Terrain = (x + y) % 3 == 0 ? TerrainType.Mountain : (x * 7 + y) % 4 == 0 ? TerrainType.Ocean : TerrainType.Plains;
+
+            var cases = new[]
+            {
+                (new TilePosition(2, 3), new TilePosition(30, 3)), (new TilePosition(5, 2), new TilePosition(5, 27)),
+                (new TilePosition(1, 1), new TilePosition(25, 25)), (new TilePosition(3, 20), new TilePosition(36, 8)),
+                (new TilePosition(30, 28), new TilePosition(4, 17)), (new TilePosition(10, 10), new TilePosition(11, 22)),
+                (new TilePosition(7, 7), new TilePosition(7, 7))
+            };
+            bool shortest = true, connected = true, straight = true, ends = true;
+            foreach (var (from, to) in cases)
+                foreach (Unit plane in new Unit[] { new Fighter(), new Bomber(), new Tanker() })
+                {
+                    List<TilePosition> path = map.FindPath(from, to, plane);
+                    int dx = to.X - from.X, dy = to.Y - from.Y, gap = Math.Max(Math.Abs(dx), Math.Abs(dy));
+                    shortest &= path.Count == gap + 1;
+                    ends &= path.Count > 0 && path[0].Equals(from) && path[path.Count - 1].Equals(to);
+                    for (int i = 1; i < path.Count; i++)
+                        connected &= Math.Max(Math.Abs(path[i].X - path[i - 1].X), Math.Abs(path[i].Y - path[i - 1].Y)) == 1;
+                    // Distance of every tile from the true line through the two ends: never more than half a tile
+                    double length = Math.Sqrt(dx * dx + dy * dy);
+                    foreach (TilePosition tile in path)
+                        if (length > 0)
+                            straight &= Math.Abs(dy * (tile.X - from.X) - dx * (tile.Y - from.Y)) / length <= 0.5 + 1e-9;
+                }
+            Check(ends, "an aircraft's path starts where it is and ends on the target");
+            Check(shortest, "it is as short as a path can be: one step for each tile of the larger gap");
+            Check(connected, "every step is to a neighbouring tile");
+            Check(straight, "no tile on it is more than half a tile off the straight line between the ends");
+
+            List<TilePosition> tank = map.FindPath(new TilePosition(1, 1), new TilePosition(25, 25), new Tank());
+            Check(tank.Count == 0 || tank.All(t => map.GetTile(t).Terrain == TerrainType.Plains || t.Equals(new TilePosition(1, 1))),
+                "a ground unit still searches around what it cannot cross");
+        }
+
+        private static void ExperienceRules()
+        {
+            int Worth(Unit winner, Unit loser) => Game.ExperienceFor(winner, loser);
+
+            var unarmed = new Unit[] { new Transport(), new Tanker(), new Sapper(), new Miner(), new OrbitingSatellite() };
+            Check(unarmed.All(u => Worth(new Tank(), u) == 0 && Worth(new Army(), u) == 0), "destroying an unarmed unit is worth nothing");
+            Check(Worth(new Tank(), new Tank()) == 1 && Worth(new Army(), new Army()) == 1, "an equal is worth 1");
+            Check(Worth(new Tank(), new Army()) == 1 && Worth(new Battleship(), new PatrolBoat()) == 1, "a weaker armed unit is still worth 1");
+            Check(Worth(new Army(), new Tank()) == 3 && Worth(new Destroyer(), new Battleship()) == 3, "a much stronger one is worth the most, 3");
+            Check(Worth(new Tank(), new Artillery()) == 2 && Worth(new Fighter(), new Bomber()) == 3 && Worth(new Battleship(), new Bomber()) == 1,
+                "strength is Power plus Toughness: Tank on Artillery 2, Fighter on Bomber 3, Battleship on Bomber 1");
+
+            // Three kills of weaker units to veteran, six to elite
+            var tank = new Tank();
+            Game.AwardExperience(tank, new Army());
+            Game.AwardExperience(tank, new Army());
+            Check(tank.Experience == 2 && !tank.IsVeteran, "after two kills a unit is not yet a veteran (one kill used to be enough)");
+            Game.AwardExperience(tank, new Sapper());
+            Check(tank.Experience == 2, "an unarmed kill in between adds nothing");
+            Game.AwardExperience(tank, new Army());
+            Check(tank.Experience == Unit.VeteranAt && tank.IsVeteran && !tank.IsElite && tank.Attack == 5 && tank.Defense == 3, "the third makes it a veteran, with its stats unchanged");
+            Game.AwardExperience(tank, new Army());
+            Game.AwardExperience(tank, new Army());
+            Check(!tank.IsElite, "five is not yet elite");
+            Game.AwardExperience(tank, new Army());
+            Check(tank.IsElite && tank.IsVeteran && tank.Attack == 6 && tank.Defense == 4 && tank.MaxLife == 2, "the sixth makes it elite: +1 Power and +1 Toughness, life unchanged");
+            for (int i = 0; i < 5; i++) Game.AwardExperience(tank, new Battleship());
+            Check(tank.Experience == Unit.EliteAt && tank.Attack == 6 && tank.Defense == 4, "experience stops at elite and the bonus is given once");
+
+            var army = new Army();
+            Game.AwardExperience(army, new Tank());
+            Check(army.IsVeteran && army.Experience == 3, "one upset win can make a veteran at once");
+
+            var old = new Army { IsVeteran = true };   // from a save made before experience existed
+            Game.AwardExperience(old, new Army());
+            Check(old.Experience == 4 && old.IsVeteran, "a veteran from an older save counts on from the veteran mark");
+
+            // Through a real fight: only a kill counts, and both sides can earn
+            int kills = 0, credited = 0, drawn = 0, creditedOnDraw = 0;
+            for (int i = 0; i < 400; i++)
+            {
+                Game game = TwoIslands();
+                Unit a = Place(game, new Tank(), 0, 2, 2), d = Place(game, new Tank(), 1, 3, 2);
+                game.CalculateCombat(a, d, a.Position);
+                if (a.Life > 0 && d.Life > 0) { drawn++; if (a.Experience + d.Experience > 0) creditedOnDraw++; }
+                else if (a.Life > 0 || d.Life > 0) { kills++; if ((a.Life > 0 ? a : d).Experience == 1 && (a.Life > 0 ? d : a).Experience == 0) credited++; }
+            }
+            Check(kills > 50 && credited == kills, $"in {kills} Tank duels that ended in a kill, the survivor - attacker or defender - got 1 and the loser nothing");
+            for (int i = 0; i < 200; i++)
+            {
+                Game game = OpenSea();
+                Unit a = Place(game, new Battleship(), 0, 2, 2), d = Place(game, new Battleship(), 1, 3, 2);
+                game.CalculateCombat(a, d, a.Position);
+                if (a.Life > 0 && d.Life > 0) { drawn++; if (a.Experience + d.Experience > 0) creditedOnDraw++; }
+            }
+            Check(drawn > 20 && creditedOnDraw == 0, $"in {drawn} fights that ended with both alive, nobody got anything");
+
+            // A fight the player breaks off takes back what its ending awarded
+            Game undo = TwoIslands();
+            Unit winner = Place(undo, new Tank { Experience = 5, IsVeteran = true }, 0, 2, 2);
+            Unit loser = Place(undo, new Army { Life = 1 }, 1, 3, 2);
+            CombatResult fight = null;
+            for (int i = 0; i < 50 && !winner.IsElite; i++)
+            {
+                loser.Life = 1; winner.Life = winner.MaxLife; winner.Experience = 5;
+                fight = undo.CalculateCombat(winner, loser, winner.Position);
+            }
+            Check(winner.IsElite && winner.Attack == 6, "(a veteran Tank at 5 goes elite on its next kill)");
+            fight.UndoPromotions();
+            Check(!winner.IsElite && winner.IsVeteran && winner.Experience == 5 && winner.Attack == 5 && winner.Defense == 3,
+                "breaking the fight off puts its experience, rank and stats back");
+        }
+
+        private static void SupplyLineInfoOnTiles()
+        {
+            // The left island (x 0-3): a city at (0,2) and a steel mine at (3,2)
+            Game game = TwoIslands();
+            Player me = game.Players[0], foe = game.Players[1];
+            Structure city = AddCity(game, 0, 0, 2);
+            AddCity(game, 1, 10, 2);
+            game.Map.GetTile(new TilePosition(3, 2)).Resource = ResourceType.Steel;
+            var miner = Place(game, new Miner(), 0, 3, 2);
+            Mine mine = game.BuildMine(miner, me);
+            foreach (Player p in game.Players) p.UpdateVision(game.Map);
+
+            Check(mine != null && mine.IsConnected && mine.SupplyPath.Count >= 3, "a mine with a land route to a city has a supply line");
+            TilePosition onLine = mine.SupplyPath[1];
+            var lines = game.SupplyLinesThrough(onLine, me);
+            Check(lines.Count == 1 && lines[0].Mine == mine && lines[0].Destination == city && lines[0].Delivering && lines[0].YieldPerTurn == 1,
+                "a tile on it reports the line: whose mine, steel at 1 a round, to which city, delivering");
+            Check(game.SupplyLinesThrough(new TilePosition(9, 4), me).Count == 0, "a tile off it reports none");
+            Check(game.SupplyLinesThrough(mine.Position, me).Count == 1 && game.SupplyLinesThrough(city.Position, me).Count == 1,
+                "the mine's own tile and the city's are both ends of the line");
+
+            Check(game.SupplyLinesThrough(onLine, foe).Count == 0, "an enemy who cannot see the mine is told nothing about the line");
+            foe.FogOfWar[mine.Position] = VisibilityLevel.Visible;
+            Check(game.SupplyLinesThrough(onLine, foe).Count == 1, "one who can see the mine is");
+
+            var sapper = Place(game, new Sapper(), 1, onLine.X, onLine.Y);
+            sapper.IsDisruptingSupply = true;
+            game.UpdateSupplyLines();
+            var cut = game.SupplyLinesThrough(onLine, me)[0];
+            Check(!cut.Delivering && cut.CutBy == sapper, "a disrupting enemy sapper on the line cuts it, and is named as the cause");
+
+            sapper.IsDisruptingSupply = false;
+            var bystander = Place(game, new Army(), 1, onLine.X, onLine.Y);
+            game.UpdateSupplyLines();
+            Check(game.SupplyLinesThrough(onLine, me)[0].Delivering, "an enemy unit merely standing on the line does not cut it");
+
+            city.IsUnderFullSiege = true;
+            var besieged = game.SupplyLinesThrough(onLine, me)[0];
+            Check(!besieged.Delivering && besieged.DestinationBesieged && besieged.CutBy == null, "a siege of the city at the far end stops delivery without cutting the line");
         }
 
         // ───────────────────────── map seed, save and load ─────────────────────────

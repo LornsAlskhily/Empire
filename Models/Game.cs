@@ -2060,7 +2060,11 @@ public class Game
             // Veterancy is awarded below, before the fight is shown; the combat window
             // needs the pre-fight state to draw the icons and to undo it on a retreat.
             AttackerWasVeteran = attacker.IsVeteran,
-            DefenderWasVeteran = defender.IsVeteran
+            DefenderWasVeteran = defender.IsVeteran,
+            AttackerExperienceBefore = attacker.Experience,
+            DefenderExperienceBefore = defender.Experience,
+            AttackerWasElite = attacker.IsElite,
+            DefenderWasElite = defender.IsElite
         };
 
         // Firing gives a submarine's position away: it is on the surface from here on
@@ -2152,19 +2156,55 @@ public class Game
         if (defender.Life <= 0 && attacker.Life > 0)
         {
             result.AttackerWon = true;
-            // Award veteran status if not already veteran
-            if (!attacker.IsVeteran)
-                attacker.IsVeteran = true;
+            AwardExperience(attacker, defender);
         }
         else if (attacker.Life <= 0 && defender.Life > 0)
         {
             result.DefenderWon = true;
-            // Award veteran status if not already veteran
-            if (!defender.IsVeteran)
-                defender.IsVeteran = true;
+            AwardExperience(defender, attacker);
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// What destroying an enemy is worth. Nothing for an unarmed one (Transport, Tanker,
+    /// Sapper, Miner, a satellite). Otherwise 1 to 3: one more than the difference in
+    /// strength, where strength is Power plus Toughness. Power alone would have made a
+    /// Bomber or Artillery piece - high Power, 1 Toughness, 1 life, among the easiest kills
+    /// in the game - worth the most, and would have given a strong unit nothing for
+    /// anything but its equals.
+    /// </summary>
+    public static int ExperienceFor(Unit winner, Unit loser)
+    {
+        if (loser.Attack <= 0) return 0;
+        int difference = (loser.Attack + loser.Defense) - (winner.Attack + winner.Defense);
+        return Math.Clamp(difference + 1, 1, 3);
+    }
+
+    /// <summary>
+    /// Adds the experience for a kill and applies any promotion: veteran at
+    /// Unit.VeteranAt, elite at Unit.EliteAt with +1 Power and +1 Toughness.
+    /// </summary>
+    public static void AwardExperience(Unit winner, Unit loser)
+    {
+        int gained = ExperienceFor(winner, loser);
+        if (gained == 0) return;
+
+        // A unit marked veteran without the experience to match (an older save) counts
+        // from the veteran mark
+        if (winner.IsVeteran && winner.Experience < Unit.VeteranAt)
+            winner.Experience = Unit.VeteranAt;
+
+        winner.Experience = Math.Min(Unit.EliteAt, winner.Experience + gained);
+        if (winner.Experience >= Unit.VeteranAt)
+            winner.IsVeteran = true;
+        if (winner.Experience >= Unit.EliteAt && !winner.IsElite)
+        {
+            winner.IsElite = true;
+            winner.Attack++;
+            winner.Defense++;
+        }
     }
 
     // ===================== Cargo: transports and carriers =====================
@@ -2449,6 +2489,58 @@ public class Game
 
     // Recompute every mine's supply path + connectivity, and auto-stop any disrupting sapper
     // that is no longer sitting on an enemy supply line.
+    /// <summary>One mine's supply line as it concerns a particular tile.</summary>
+    public sealed class SupplyLineInfo
+    {
+        public Mine Mine;
+
+        /// <summary>The base or city the line runs to; null when the mine has no land route to one.</summary>
+        public Structure Destination;
+
+        /// <summary>The enemy sapper disrupting the line, if that is why it is cut.</summary>
+        public Unit CutBy;
+
+        /// <summary>The destination is under full siege, so nothing is delivered though the line is whole.</summary>
+        public bool DestinationBesieged;
+
+        public bool Delivering => Mine.IsConnected && !DestinationBesieged;
+        public double YieldPerTurn => ResourceRegistry.Get(Mine.Resource).YieldPerTurn;
+    }
+
+    /// <summary>
+    /// The supply lines that cross a tile, as far as a player knows them: their own, and
+    /// those of any enemy mine they can see at the moment. (A line is known by its mine;
+    /// an enemy line whose mine is out of sight is not reported.)
+    /// </summary>
+    public List<SupplyLineInfo> SupplyLinesThrough(TilePosition tile, Player viewer)
+    {
+        var lines = new List<SupplyLineInfo>();
+        foreach (Player owner in Players)
+            foreach (Mine mine in owner.Structures.OfType<Mine>())
+            {
+                if (mine.SupplyPath == null || !mine.SupplyPath.Contains(tile)) continue;
+                bool known = owner == viewer
+                    || (viewer.FogOfWar.TryGetValue(mine.Position, out VisibilityLevel seen) && seen == VisibilityLevel.Visible);
+                if (!known) continue;
+                lines.Add(DescribeSupplyLine(mine));
+            }
+        return lines;
+    }
+
+    /// <summary>A mine's own supply line: where it goes and whether it is delivering.</summary>
+    public SupplyLineInfo DescribeSupplyLine(Mine mine)
+    {
+        var info = new SupplyLineInfo { Mine = mine };
+        if (mine.SupplyPath == null || mine.SupplyPath.Count == 0) return info;
+
+        info.Destination = Map.GetTile(mine.SupplyPath[mine.SupplyPath.Count - 1])?.Structure;
+        info.DestinationBesieged = info.Destination != null && info.Destination.IsUnderFullSiege;
+        if (!mine.IsConnected)
+            info.CutBy = Players.Where(p => p.PlayerId != mine.OwnerId).SelectMany(p => p.Units)
+                                .FirstOrDefault(u => u.IsDisruptingSupply && mine.SupplyPath.Contains(u.Position));
+        return info;
+    }
+
     public void UpdateSupplyLines()
     {
         var mines = new List<Mine>();

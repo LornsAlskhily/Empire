@@ -138,6 +138,13 @@
     
     public List<TilePosition> FindPath(TilePosition start, TilePosition goal, Unit unit)
     {
+        // Nothing on the ground slows or stops an aircraft: every tile costs it 1 and it may
+        // enter any of them. So its shortest path is the straight line, and no search is
+        // needed. (The search found a path of the same length, but which of the many equal
+        // ones it picked was arbitrary and often visibly bent.)
+        if (unit is AirUnit && IsValidPosition(start) && IsValidPosition(goal))
+            return StraightLine(start, goal);
+
         // A* pathfinding - diagonal movement costs same as horizontal (terrain-based only)
         var openSet = new SortedSet<PathNode>(new PathNodeComparer());
         var closedSet = new HashSet<TilePosition>();
@@ -188,6 +195,23 @@
         return new List<TilePosition>(); // No path found
     }
         
+    /// <summary>
+    /// The tiles from start to goal in a straight line, both ends included. It takes as
+    /// many steps as the larger of the x and y gaps, which is the fewest possible when a
+    /// diagonal step costs the same as a straight one, and each step moves to a neighbour.
+    /// </summary>
+    public static List<TilePosition> StraightLine(TilePosition start, TilePosition goal)
+    {
+        int dx = goal.X - start.X, dy = goal.Y - start.Y;
+        int steps = Math.Max(Math.Abs(dx), Math.Abs(dy));
+        var line = new List<TilePosition>(steps + 1) { start };
+        for (int i = 1; i <= steps; i++)
+            line.Add(new TilePosition(
+                start.X + (int)Math.Round(dx * (double)i / steps, MidpointRounding.AwayFromZero),
+                start.Y + (int)Math.Round(dy * (double)i / steps, MidpointRounding.AwayFromZero)));
+        return line;
+    }
+
     private bool IsDiagonal(TilePosition from, TilePosition to)
     {
         int dx = Math.Abs(to.X - from.X);
