@@ -225,13 +225,8 @@ namespace EmpireGame
 
             NextUnitButton.Visibility = Visibility.Visible;
 
-            // Check for units with movement, not skipped, and not asleep
-            List<Unit> unitsWithMovement = game.CurrentPlayer.Units
-                .Where(u => u.Position.X >= 0 &&
-                            u.MovementPoints >= 0.5 &&
-                            !u.IsSkippedThisTurn &&
-                            !u.IsAsleep)
-                .ToList();
+            // The same list the button steps through (units on a planned route come last)
+            List<Unit> unitsWithMovement = game.UnitsToVisit(game.CurrentPlayer);
 
             if (unitsWithMovement.Count > 0)
             {
@@ -245,13 +240,9 @@ namespace EmpireGame
 
         private void NextUnitButton_Click(object sender, RoutedEventArgs e)
         {
-            // Check for units with movement, not skipped, not asleep
-            List<Unit> unitsWithMovement = game.CurrentPlayer.Units
-                .Where(u => u.Position.X >= 0 &&
-                            u.MovementPoints > 0 &&
-                            !u.IsSkippedThisTurn &&
-                            !u.IsAsleep)
-                .ToList();
+            // Units waiting for an order; units already on a planned route only when no
+            // others are left (Game.UnitsToVisit)
+            List<Unit> unitsWithMovement = game.UnitsToVisit(game.CurrentPlayer);
 
             if (unitsWithMovement.Count > 0)
             {
@@ -287,6 +278,30 @@ namespace EmpireGame
             }
 
             UpdateNextButton();
+        }
+
+        private AutomaticOrder RouteOf(Unit unit) =>
+            unit == null ? null : game.AutomaticOrdersQueue.FirstOrDefault(o =>
+                ReferenceEquals(o.Unit, unit) && o.OrderType != AutomaticOrderType.BombingRun);
+
+        // Drops the selected unit's waypoint, patrol or return-to-base order. The unit stays
+        // where it is with whatever movement it has left and waits for a new order.
+        private void CancelRouteButton_Click(object sender, RoutedEventArgs e)
+        {
+            Unit unit = selectedUnit;
+            if (unit == null || !IsHumanInputAllowed() || (RouteOf(unit) == null && !Game.IsOnPatrol(unit)))
+                return;
+
+            game.CancelAutomaticOrders(unit);
+            if (unit.CurrentOrders != null && unit.CurrentOrders.Type != OrderType.Sentry)
+            {
+                unit.CurrentOrders.Type = OrderType.None;
+                unit.CurrentOrders.PatrolWaypoints.Clear();
+            }
+            AddMessage($"{unit.GetName()} at ({unit.Position.X},{unit.Position.Y}): route cancelled.", MessageType.Info);
+            SelectUnit(unit);
+            UpdateNextButton();
+            RenderMap();
         }
 
         private void SkipTurnButton_Click(object sender, RoutedEventArgs e)
@@ -2510,17 +2525,27 @@ namespace EmpireGame
             UnitStatsPanel.Children.Add(MakeStatRow("Toughness", unit.Toughness, System.Windows.Media.Color.FromRgb(108, 180, 255)));
             QueueGlyphPass();
 
-            // Show active waypoint if one is queued for this unit
-            var waypointOrder = game.AutomaticOrdersQueue
-                .FirstOrDefault(o => o.OrderType == AutomaticOrderType.MoveTo && o.Unit.UnitId == unit.UnitId);
-            if (waypointOrder != null)
+            // A planned route, with the button that drops it. A bombing run is not offered
+            // here: it has its own cancel, which also brings the escorts back.
+            AutomaticOrder route = RouteOf(unit);
+            if (route == null && Game.IsOnPatrol(unit))
             {
-                WaypointText.Text = $"📍 Waypoint → ({waypointOrder.Destination.X},{waypointOrder.Destination.Y})";
-                WaypointText.Visibility = Visibility.Visible;
+                WaypointText.Text = $"Patrolling {unit.CurrentOrders.PatrolWaypoints.Count} waypoints";
+                RoutePanel.Visibility = Visibility.Visible;
+            }
+            else if (route != null)
+            {
+                string what = route.OrderType == AutomaticOrderType.Patrol ? "Patrolling"
+                            : route.OrderType == AutomaticOrderType.ReturnToBase ? "Returning to base at"
+                            : "Waypoint \u2192";
+                WaypointText.Text = route.OrderType == AutomaticOrderType.Patrol
+                    ? what
+                    : $"{what} ({route.Destination.X},{route.Destination.Y})";
+                RoutePanel.Visibility = Visibility.Visible;
             }
             else
             {
-                WaypointText.Visibility = Visibility.Collapsed;
+                RoutePanel.Visibility = Visibility.Collapsed;
             }
 
             // Set unit icon and player color border
@@ -5520,7 +5545,8 @@ namespace EmpireGame
                 .Where(u => u.MovementPoints >= 0.5 &&
                             !u.IsSkippedThisTurn &&
                             !u.IsAsleep &&
-                            !(u is Satellite))
+                            !(u is Satellite) &&
+                            !game.HasPlannedRoute(u))   // already has its orders
                 .ToList();
 
             if (unitsWithMovement.Count > 0)
@@ -6717,6 +6743,7 @@ namespace EmpireGame
             (Key.B, CircularBombButton, "Bombing run"),
             (Key.U, CircularSubmergeButton, "Submerge or surface"),
             (Key.V, CircularParkButton, "Park in the structure"),
+            (Key.X, CancelRouteButton, "Cancel the planned route"),
         };
 
         private static bool IsTypingTarget(IInputElement focused) =>

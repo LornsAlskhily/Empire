@@ -311,6 +311,32 @@ public class Game
 
     // Drop any queued automatic order for a unit — used when it is parked, landed,
     // or otherwise taken off the map so a stale order can't run against (-1,-1).
+    /// <summary>
+    /// True while a unit has standing orders that move it by themselves: a waypoint, a
+    /// patrol, a return to base or a bombing run.
+    /// </summary>
+    public bool HasPlannedRoute(Unit unit) =>
+        IsOnPatrol(unit) || AutomaticOrdersQueue.Any(o => ReferenceEquals(o.Unit, unit));
+
+    // A patrol is kept on the unit itself (CurrentOrders), not in the automatic order queue
+    public static bool IsOnPatrol(Unit unit) =>
+        unit.CurrentOrders != null && unit.CurrentOrders.Type == OrderType.Patrol && unit.CurrentOrders.PatrolWaypoints.Count > 0;
+
+    /// <summary>
+    /// The units "Next Unit" steps through, in order. A unit on a planned route has already
+    /// been told what to do: it has moved as far as it can this turn and whatever movement
+    /// it has left is not enough for its next step. So units still waiting for an order
+    /// come first, and the ones on a route are offered only when no others are left.
+    /// </summary>
+    public List<Unit> UnitsToVisit(Player player)
+    {
+        List<Unit> movable = player.Units
+            .Where(u => u.Position.X >= 0 && u.MovementPoints > 0 && !u.IsSkippedThisTurn && !u.IsAsleep)
+            .ToList();
+        List<Unit> waiting = movable.Where(u => !HasPlannedRoute(u)).ToList();
+        return waiting.Count > 0 ? waiting : movable;
+    }
+
     public void CancelAutomaticOrders(Unit unit)
     {
         if (AutomaticOrdersQueue.Count == 0) return;

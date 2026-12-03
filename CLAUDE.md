@@ -110,6 +110,13 @@ until it is given a row there):
 - *Patrol boats* are coastal craft: on `TerrainType.Ocean` a tile costs `PatrolBoat.DeepWaterMoveCost` (1.5) and
   Toughness counts at `DeepWaterToughness` (0.6) in `Game.GetCombatTerms`.
 
+**Next Unit and planned routes**: `Game.UnitsToVisit(player)` is the one list the Next Unit button, its count
+and Space step through. A unit with an automatic order (`Game.HasPlannedRoute`: waypoint, patrol, return to
+base, bombing run) is left out while any other unit is still waiting for an order, and offered once none is.
+End Turn's "units still have movement" warning does not count routed units. The unit panel shows the route with
+a Cancel route button (X), which calls `CancelAutomaticOrders`; a bombing run keeps its own cancel because that
+also returns the escorts.
+
 **Bombing mission targeting** (`Services/BombSight.cs`, state in `MainWindow.RefreshBombSight`): while
 `isSelectingBomberTarget` is set, one canvas on the effects layer shows the reach (everything outside dimmed, a
 dashed edge), a sight that follows the pointer tile by tile, the flight out and home, a marker on the chosen

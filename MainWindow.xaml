@@ -300,7 +300,12 @@
                         </Border>
                         <!-- Power and Toughness as rows of pips, built in code -->
                         <StackPanel x:Name="UnitStatsPanel" HorizontalAlignment="Center" Margin="0,0,0,5"/>
-                        <TextBlock x:Name="WaypointText" Visibility="Collapsed" Foreground="Cyan" HorizontalAlignment="Center" Margin="0,0,0,5" FontSize="12"/>
+                        <StackPanel x:Name="RoutePanel" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,5">
+                            <TextBlock x:Name="WaypointText" Foreground="Cyan" VerticalAlignment="Center" FontSize="12"/>
+                            <Button x:Name="CancelRouteButton" Content="Cancel route" Click="CancelRouteButton_Click"
+                                    Height="24" Padding="8,0" Margin="8,0,0,0" FontSize="11"
+                                    ToolTip="Drop this unit's planned route"/>
+                        </StackPanel>
 
                         <!-- Circular Action Control Container -->
                         <Canvas x:Name="CircularControlCanvas" Width="200" Height="200" HorizontalAlignment="Center" Margin="0,10,0,10">
