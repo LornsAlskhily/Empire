@@ -1636,6 +1636,15 @@ public class Game
         // Without a tanker only half the fuel is available for the outbound leg.
         int effectiveRange = Bomber.EffectiveRangeTiles(bomber, order.HasTanker);
 
+        // A tanker keeps the formation topped up. It used to do nothing but lengthen the
+        // permitted range, so a bomber sent past half its fuel with one still ran dry.
+        if (order.HasTanker && (order.TankerUnit == null || order.TankerUnit.Life > 0))
+        {
+            bomber.Fuel = bomber.MaxFuel;
+            foreach (var escort in order.Escorts.OfType<AirUnit>().Where(e => e.Life > 0))
+                escort.Fuel = escort.MaxFuel;
+        }
+
         // Build path on first call
         if (order.CurrentPath.Count == 0 || order.PathIndex >= order.CurrentPath.Count)
         {
@@ -1678,6 +1687,19 @@ public class Game
                 string targetCoords = $"({order.Destination.X},{order.Destination.Y})";
 
                 ProductionMessages.Enqueue($"📻 {EmpireGame.Services.Chatter.BombingRunOnTarget(targetCoords)}");
+
+                // A hydrogen bomb leaves no defenders to fight: every enemy unit a bomb can
+                // reach on the tile is destroyed outright
+                if (order.HydrogenBomb)
+                {
+                    foreach (var caught in targetTile.Units.Where(u => u.OwnerId != bomber.OwnerId && CanAttack(bomber, u, out _)).ToList())
+                    {
+                        caught.Life = 0;
+                        targetTile.Units.Remove(caught);
+                        Players.FirstOrDefault(p => p.PlayerId == caught.OwnerId)?.Units.Remove(caught);
+                    }
+                    ProductionMessages.Enqueue($"☢️ Hydrogen bomb detonated at {targetCoords}.");
+                }
 
                 // Engage enemy units: escorts absorb hits first, then bomber
                 // Satellites pass overhead and a submerged submarine is out of a bomb's reach
@@ -1726,11 +1748,16 @@ public class Game
                 // Bomb enemy structure on the tile
                 if (bomber.Life > 0 && targetTile.Structure != null && targetTile.Structure.OwnerId != bomber.OwnerId)
                 {
-                    var structResult = AttackStructure(bomber, targetTile.Structure);
+                    var structResult = order.HydrogenBomb
+                        ? DropHydrogenBomb(bomber, targetTile.Structure)
+                        : AttackStructure(bomber, targetTile.Structure);
                     PendingCombatReplays.Enqueue(structResult);
+                    string struck = targetTile.Structure.GetType().Name;
                     ProductionMessages.Enqueue(structResult.StructureDestroyed
-                        ? $"💥 {EmpireGame.Services.Chatter.StructureDestroyed(targetTile.Structure.GetType().Name)}"
-                        : $"💣 {EmpireGame.Services.Chatter.BombingRunOnTarget(targetCoords)} Structure at {targetCoords}: {targetTile.Structure.Life}/{targetTile.Structure.MaxLife} HP");
+                        ? $"💥 {EmpireGame.Services.Chatter.StructureDestroyed(struck)}"
+                        : structResult.DamageDealt == 0
+                        ? $"💣 The bombs missed the {struck} at {targetCoords} ({BombHitChance(targetTile.Structure):P0} chance of a hit)."
+                        : $"💣 {struck} at {targetCoords} hit for {structResult.DamageDealt}: {targetTile.Structure.Life}/{targetTile.Structure.MaxLife} HP");
                 }
 
                 bomber.CurrentOrders.Type = OrderType.None;
@@ -2036,6 +2063,20 @@ public class Game
     /// </summary>
     public (double HitChance, double AverageDamage, int MostDamage) EstimateStructureAttack(Unit attacker, Structure structure)
     {
+        if (attacker is Bomber)
+        {
+            // A bomber hits by the size of its target; see BombHitChance and BombDamage
+            int worst = 0;
+            long sum = 0;
+            for (int roll = 1; roll <= 100; roll++)
+            {
+                int dealt = Math.Min(structure.Life, BombDamage(roll, attacker, structure));
+                sum += dealt;
+                worst = Math.Max(worst, dealt);
+            }
+            return (BombHitChance(structure), sum / 100.0, worst);
+        }
+
         int defense = (int)(structure.GetDefenseBonus() * (structure.Life / (double)structure.MaxLife));
         int lead = attacker.Attack - defense;
         int hits = 0, most = 0;
@@ -2620,8 +2661,125 @@ public class Game
         }
     }
 
+    // ===================== Bombs =====================
+
+    /// <summary>Life a hydrogen bomb takes from the structure it is dropped on. It never misses.</summary>
+    public const int HydrogenBombDamage = 100;
+
+    /// <summary>
+    /// The chance a bomber's load lands on a structure: the bigger the target, the easier
+    /// it is to hit. A bomber used to roll against the structure's defence like a tank
+    /// driving at it, and missed a city about as often as it hit one.
+    /// </summary>
+    public static double BombHitChance(Structure structure) =>
+        structure is City ? 0.95 : structure is Base ? 0.80 : 0.70;   // a mine, or anything smaller
+
+    // What a load that lands does, from one d100 roll: 1 to 7 for a Bomber (Attack 10),
+    // about 4 on average. Walls and a garrison do not stop a bomb, so the structure's
+    // defence bonus plays no part: against a city's 75 it left a bomber next to harmless.
+    private static int BombDamage(int roll, Unit bomber, Structure structure) =>
+        Math.Max(1, (roll + bomber.Attack) / 15);
+
+    private CombatResult BombStructure(Unit bomber, Structure structure, double hitChance, int? fixedDamage)
+    {
+        var result = new CombatResult { Attacker = bomber, Defender = null, DefendingStructure = structure, Rounds = new List<CombatRound>() };
+        var round = new CombatRound();
+
+        round.AttackerRoll = Random.Shared.Next(1, 101);
+        bool hit = round.AttackerRoll <= (int)Math.Round(hitChance * 100);
+        if (hit)
+        {
+            round.DefenderRoll = Random.Shared.Next(1, 101);
+            int damage = fixedDamage ?? BombDamage(round.DefenderRoll, bomber, structure);
+            int lifeBefore = structure.Life;
+            structure.Life = Math.Max(0, structure.Life - damage);
+            result.DamageDealt = lifeBefore - structure.Life;
+            structure.LastAttackedTurn = TurnNumber;
+        }
+        round.AttackerWon = hit;
+        round.AttackerScore = hit ? 100 : 0;
+        round.DefenderScore = hit ? 0 : 100;
+        round.AttackerLifeAfter = bomber.Life;
+        round.DefenderLifeAfter = structure.Life;
+
+        result.Rounds.Add(round);
+        result.AttackerWon = structure.Life <= 0;
+        result.StructureDestroyed = structure.Life <= 0;
+        return result;
+    }
+
+    /// <summary>A hydrogen bomb on a structure: a certain hit for HydrogenBombDamage.</summary>
+    public CombatResult DropHydrogenBomb(Unit bomber, Structure structure) =>
+        BombStructure(bomber, structure, 1.0, HydrogenBombDamage);
+
+    // ===================== Mission fuel =====================
+
+    /// <summary>Whether an aircraft sent on a bombing run comes back, and the sums behind it.</summary>
+    public struct MissionFuel
+    {
+        public bool Returns;
+        public int RoundsNeeded;   // rounds of fuel the trip takes
+        public int Fuel;           // rounds of fuel it has for it
+        public Structure Home;     // where it would land; null when there is nowhere
+    }
+
+    private static int Tiles(TilePosition a, TilePosition b) => Math.Max(Math.Abs(a.X - b.X), Math.Abs(a.Y - b.Y));
+
+    /// <summary>
+    /// The bomber flies out, bombs, then makes for its owner's base or city nearest the
+    /// target. Fuel burns one a round and it must land with some left, so it needs as many
+    /// rounds of fuel as the two legs take. A tanker fills it up on the way, leaving a full
+    /// tank for the leg home.
+    /// </summary>
+    public MissionFuel BomberMissionFuel(Bomber bomber, TilePosition target, Player owner, bool tanker)
+    {
+        Structure home = owner.Structures.Where(s => s is Base || s is City)
+                              .OrderBy(s => Tiles(s.Position, target)).FirstOrDefault();
+        int roundsOut = Math.Max(1, (int)Math.Ceiling(Tiles(bomber.Position, target) / bomber.MaxMovementPoints));
+        int roundsBack = home == null ? 0 : Math.Max(1, (int)Math.Ceiling(Tiles(target, home.Position) / bomber.MaxMovementPoints));
+        var check = new MissionFuel { Home = home };
+        if (tanker) { check.RoundsNeeded = roundsBack; check.Fuel = bomber.MaxFuel; }
+        else        { check.RoundsNeeded = roundsOut + roundsBack; check.Fuel = bomber.Fuel; }
+        check.Returns = home != null && check.Fuel >= check.RoundsNeeded;
+        return check;
+    }
+
+    /// <summary>
+    /// An escort flies at the bomber's pace and is brought home when the bombs have fallen,
+    /// so it needs fuel for the outward leg only, and none at all beside a tanker.
+    /// </summary>
+    public MissionFuel EscortMissionFuel(AirUnit escort, Bomber bomber, TilePosition target, Player owner, bool tanker)
+    {
+        Structure home = owner.Structures.Where(s => s is Base || s is City)
+                              .OrderBy(s => Tiles(s.Position, target)).FirstOrDefault();
+        int roundsOut = Math.Max(1, (int)Math.Ceiling(Tiles(bomber.Position, target) / bomber.MaxMovementPoints));
+        var check = new MissionFuel { Home = home, RoundsNeeded = tanker ? 0 : roundsOut, Fuel = escort.Fuel };
+        check.Returns = home != null && check.Fuel >= check.RoundsNeeded;
+        return check;
+    }
+
+    // ===================== Patrols =====================
+
+    public const int MaxPatrolWaypoints = 8;
+
+    /// <summary>
+    /// The route of a patrol: the start, then each waypoint in the order it was set. The
+    /// patrol goes round it and round again (the engine wraps from the last waypoint to
+    /// the start). It used to be flown out and back along itself and took two waypoints at
+    /// most, so a unit given A, B went A, B, A, start and looked as if it never left A and B.
+    /// </summary>
+    public static List<TilePosition> PatrolCircuit(TilePosition start, IEnumerable<TilePosition> waypoints)
+    {
+        var route = new List<TilePosition> { start };
+        route.AddRange(waypoints);
+        return route;
+    }
+
     public CombatResult AttackStructure(Unit attacker, Structure structure)
     {
+        if (attacker is Bomber)
+            return BombStructure(attacker, structure, BombHitChance(structure), null);
+
         var result = new CombatResult
         {
             Attacker = attacker,

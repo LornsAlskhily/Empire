@@ -246,6 +246,9 @@ namespace EmpireGame
                 ("☢️  High Technology",
                  $"{CivicUpgrades.CostHighTechnology} 👥 + {CivicUpgrades.OilCostHighTechnology} 🛢️",
                  "Reveals uranium deposits on the map. Unlocks uranium mine construction. Required to build Submarines & Satellites."),
+                ("☢️  Hydrogen Bomb",
+                 $"{CivicUpgrades.CostHydrogenBomb} 👥 + {CivicUpgrades.UraniumCostHydrogenBomb} ☢️",
+                 $"One bombing run that cannot miss: {Game.HydrogenBombDamage} damage to the structure and every enemy unit on the tile destroyed. Requires High Technology, and Industry at the structure that builds it. Spent when the bomber takes off; buy it again for another."),
             };
 
             alt = false;

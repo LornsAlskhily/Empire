@@ -32,6 +32,10 @@ public class Player
     public bool HasMilitary2 { get; set; }
     public bool HasHighTechnology { get; set; }
 
+    // Hydrogen bombs bought (CivicUpgrades.BuyHydrogenBomb) and not yet loaded onto a
+    // bombing run. One at a time: it must be used before another can be bought.
+    public int HydrogenBombs { get; set; }
+
     // Fractional resource accumulators — resources with fractional YieldPerTurn
     // (e.g. uranium at 0.25/turn) accumulate here until >= 1, then commit to the stockpile.
     public Dictionary<ResourceType, double> ResourceAccumulators { get; } = new Dictionary<ResourceType, double>();
