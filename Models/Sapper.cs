@@ -38,6 +38,7 @@
         IsBuildingBridge = false;
         BuildTarget = position;
         BuildProgress = 0;
+        SetSentry();   // nothing to order until the build ends: Next Unit passes it by, and it wakes if an enemy comes into view
     }
 
     public void StartBuildingBridge(TilePosition position)
@@ -46,6 +47,7 @@
         IsBuildingBase = false;
         BuildTarget = position;
         BuildProgress = 0;
+        SetSentry();
     }
 
     public void ProgressBuild()
@@ -67,6 +69,10 @@
 
     public void ResetBuild()
     {
+        // A cancelled build hands the sapper back for orders. Only when it was building, so a
+        // sapper the player put to sleep is not woken by a reset that had nothing to cancel.
+        if (IsBuildingBase || IsBuildingBridge)
+            WakeUp();
         BuildProgress = 0;
         IsBuildingBase = false;
         IsBuildingBridge = false;

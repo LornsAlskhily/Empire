@@ -76,7 +76,7 @@ The AI ferries through `AIController.HandleFerrying`: it numbers the land masses
 
 - **Resources** — `Models/ResourceDefinition.cs` holds the registry of all resource types (Gold, Steel, Oil, Uranium): display name, mineability, mine HP, yield/turn, icon, color. Adding a resource starts here.
 - **Unit build costs** — `UnitProductionOrder.Costs` (in `Models/UnitProductionOrder.cs`) is the canonical per-resource cost table read by both the player build menu and the AI. Populace consumed per unit is `UnitProductionOrder.PopulationCost` (Army/Spy 4, Miner 2, machines 0).
-- **Civic upgrades** — `Services/CivicUpgrades.cs` (static class): populace-purchased structure upgrades (Industry, Fortify, Watchtower, Housing, Treasury, Military I/II, High Technology, Repair, Conscript).
+- **Civic upgrades** — `Services/CivicUpgrades.cs` (static class): populace-purchased structure upgrades (Industry, Fortify, Watchtower, Housing, Treasury, Military I/II, High Technology, Hydrogen Bomb, Repair, Conscript).
 
 ## Core Game Systems
 
@@ -116,6 +116,26 @@ why a routed unit has stopped with movement left; the unit panel shows it. Aircr
 of each round in the air; the player is warned at 1 and told of a crash. A patrolling aircraft refuels by touch
 and go at any of its owner's bases or cities on its route (no hangar space needed) and, when its fuel is down to
 the flight home plus one round, leaves the route to refuel and then resumes (`AutomaticOrder.RefuelDetour`).
+
+**Patrols**: a patrol's route is `Game.PatrolCircuit(start, waypoints)`: the start, then each waypoint once, up to
+`Game.MaxPatrolWaypoints` (8). The engine goes round it and wraps from the last waypoint to the start. (It used
+to be start, A, B, A, start with two waypoints at most, which looked like bouncing between the first two.) An
+aircraft's start is its base, so it refuels once a lap. `Game.ProcessPatrolOrder(Unit)`, driven by
+`unit.CurrentOrders`, is a legacy path nothing in the window sets.
+
+**Bombing**: a Bomber's attack on a structure does not use the attack-versus-defence roll. It hits by the size of
+the target (`Game.BombHitChance`: City 95%, Base 80%, Mine 70%) and a hit does `BombDamage` (1 to 7, the
+structure's defence bonus ignored); `AttackStructure` and `EstimateStructureAttack` both branch on `Bomber`, so
+the bomb sight, a direct attack and the AI all follow it. Before take-off the window asks
+`Game.BomberMissionFuel` and, for each chosen escort, `Game.EscortMissionFuel`, and warns of a suicide mission:
+the bomber needs rounds-out plus rounds-back of the fuel actually in its tanks (checked against the engine in
+`--self-test`); an escort is brought home when the bombs fall, so it needs the outward leg only. A tanker on
+the mission refills the bomber and escorts every round (it used to do nothing but double the permitted range).
+The **hydrogen bomb** is a civic upgrade (`CivicUpgrades.BuyHydrogenBomb`: High Technology, Industry at the
+structure, 15 populace, 4 uranium) held as `Player.HydrogenBombs`, one at most. Armed in the mission panel, it
+is spent at take-off (`AutomaticOrder.HydrogenBomb`; a cancelled run returns it) and at the target destroys every
+enemy unit a bomb can reach on the tile and does `Game.HydrogenBombDamage` (100) without fail
+(`Game.DropHydrogenBomb`). The AI neither buys nor uses it.
 
 **Aircraft paths**: `Map.FindPath` returns `Map.StraightLine` for an `AirUnit` with no search, because no tile
 costs an aircraft more than 1 or refuses it. If aircraft are ever given something to avoid, that shortcut has to
@@ -181,7 +201,7 @@ AI controller is rebuilt on load, so it must keep nothing between turns that the
 Load Saved Game button too: it sets `StartGameForm.LoadedGame` and closes as accepted, and `MainWindow.StartFrom`
 (used at start-up and by New Game) installs it instead of generating a map.
 
-**Sapper building**: Sappers construct Bases and Bridges over multiple turns via `Game.ProcessSapperBuilding()` — check here when changing construction rules.
+**Sapper building**: Sappers construct Bases and Bridges over multiple turns via `Game.ProcessSapperBuilding()` — check here when changing construction rules. Starting either build puts the sapper on sentry (`Sapper.StartBuildingBase` / `StartBuildingBridge`), so Next Unit passes it by and it wakes if an enemy comes into view; waking does not stop the build, and `ResetBuild` (Cancel Build) wakes it. Because Next Unit no longer reaches it, a click on the map must be able to select a building sapper — do not filter it out of the click selection again.
 
 **Movement orders**: Right-click sets a multi-turn waypoint; `Orders` (waypoints, targets) attach to `Unit`, while `AutomaticOrder` (in `Services/`) represents queued background movement (Patrol, Return-to-Base) dispatched by the engine each turn.
 

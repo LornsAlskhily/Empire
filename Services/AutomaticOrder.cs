@@ -27,7 +27,10 @@ public class AutomaticOrder
     public List<Unit> Escorts { get; set; }
     public bool HasTanker { get; set; }
     public Unit TankerUnit { get; set; }
-    
+
+    // The bomber carries the player's hydrogen bomb: a certain hit for Game.HydrogenBombDamage
+    public bool HydrogenBomb { get; set; }
+
     public AutomaticOrder(Unit unit, TilePosition destination, AutomaticOrderType orderType)
     {
         Unit = unit;

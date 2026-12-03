@@ -44,10 +44,15 @@ namespace EmpireGame
             Section("Submarines: diving, air and detection", SubmarineRules);
             Section("Patrol boats in deep water", PatrolBoatDeepWater);
             Section("Next Unit leaves units on a route until last", RoutedUnitsComeLast);
+            Section("A building sapper stands sentry", BuildingSapperStandsSentry);
             Section("Civic upgrades do what they say, and no more", CivicUpgradeEffects);
             Section("The AI buys civic upgrades", AiCivicUpgrades);
             Section("A unit on a route uses its whole move", RouteProgress);
             Section("Patrolling aircraft refuel", PatrolRefuelling);
+            Section("A patrol visits each waypoint in turn", PatrolVisitsEachWaypoint);
+            Section("Bombs hit by the size of the target", BombsHitByTargetSize);
+            Section("Suicide missions are spotted before take-off", MissionFuelWarnings);
+            Section("The hydrogen bomb", HydrogenBombRules);
             Section("Aircraft fly in a straight line", AirPaths);
             Section("Experience, veterans and elites", ExperienceRules);
             Section("Supply lines through a tile", SupplyLineInfoOnTiles);
@@ -748,6 +753,261 @@ namespace EmpireGame
             Check(game.UnitsToVisit(me).Count == 0, "a unit with no movement at all is never offered, and neither is one asleep");
         }
 
+        // Runs the automatic orders for one round, reporting every tile a unit steps onto
+        private static void RunOrdersWatched(Game game, Func<System.Threading.Tasks.Task> step)
+        {
+            var orders = game.AutomaticOrdersQueue.ToList();
+            game.AutomaticOrdersQueue.Clear();
+            foreach (AutomaticOrder order in orders)
+            {
+                var (again, spotted) = game.ProcessAutomaticOrder(order, null, step).GetAwaiter().GetResult();
+                if (again && !spotted) game.AutomaticOrdersQueue.Enqueue(order);
+            }
+        }
+
+        private static void PatrolVisitsEachWaypoint()
+        {
+            string Visits(Unit unit, Game game, TilePosition start, TilePosition[] waypoints, int rounds)
+            {
+                var names = new Dictionary<TilePosition, string> { [start] = "S" };
+                for (int i = 0; i < waypoints.Length; i++) names[waypoints[i]] = ((char)('A' + i)).ToString();
+                var seen = new List<string>();
+
+                var order = new AutomaticOrder(unit, start, AutomaticOrderType.Patrol) { CurrentWaypointIndex = 1 };
+                order.PatrolWaypoints = Game.PatrolCircuit(start, waypoints);
+                game.AddAutomaticOrder(order);
+
+                System.Threading.Tasks.Task Step()
+                {
+                    if (names.TryGetValue(unit.Position, out string name) && (seen.Count == 0 || seen[seen.Count - 1] != name))
+                        seen.Add(name);
+                    return System.Threading.Tasks.Task.CompletedTask;
+                }
+                for (int round = 0; round < rounds && unit.Life > 0; round++)
+                {
+                    RunOrdersWatched(game, Step);
+                    game.NextTurn(); game.NextTurn();
+                    game.ProductionMessages.Clear();
+                }
+                return string.Join(" ", seen);
+            }
+
+            Check(Game.PatrolCircuit(new TilePosition(1, 1), new[] { new TilePosition(2, 2), new TilePosition(3, 3), new TilePosition(4, 4) }).Count == 4,
+                "a patrol route is the start and each waypoint once, not out and back along itself");
+
+            Game ground = Plain(40, 12);
+            var army = Place(ground, new Army(), 0, 2, 2);
+            string walked = Visits(army, ground, new TilePosition(2, 2),
+                new[] { new TilePosition(6, 2), new TilePosition(6, 6), new TilePosition(2, 6) }, 18);
+            Check(walked.StartsWith("A B C S A B C S"), $"an army given three waypoints visits each in turn and goes round again: {walked}");
+
+            Game air = Plain(60, 12);
+            var city = AddCity(air, 0, 2, 2);
+            AddCity(air, 1, 59, 11);
+            var fighter = Place(air, new Fighter(), 0, 3, 2);
+            string flown = Visits(fighter, air, city.Position,
+                new[] { new TilePosition(12, 2), new TilePosition(12, 9), new TilePosition(3, 9) }, 10);
+            Check(flown.StartsWith("A B C S A B C S") && fighter.Life > 0,
+                $"a fighter does the same, through its base each lap, and does not bounce between the first two: {flown}");
+
+            Game far = Plain(60, 12);
+            var home = AddCity(far, 0, 2, 2);
+            AddCity(far, 1, 59, 11);
+            var six = Place(far, new Fighter(), 0, 3, 2);
+            var many = Enumerable.Range(0, 6).Select(i => new TilePosition(6 + 2 * i, i % 2 == 0 ? 2 : 6)).ToArray();
+            string all = Visits(six, far, home.Position, many, 8);
+            Check(all.StartsWith("A B C D E F S A"), $"six waypoints are flown in the order they were set: {all}");
+        }
+
+        private static void BombsHitByTargetSize()
+        {
+            Game game = Plain(30, 8);
+            var city = AddCity(game, 1, 20, 3);
+            var fort = game.CreateStructure(typeof(Base), new TilePosition(22, 3), 1);
+            var mine = new Mine(ResourceType.Steel) { OwnerId = 1, Position = new TilePosition(24, 3) };
+            var bomber = Place(game, new Bomber(), 0, 19, 3);
+            var tank = Place(game, new Tank(), 0, 19, 4);
+
+            Check(Game.BombHitChance(city) == 0.95 && Game.BombHitChance(fort) == 0.80 && Game.BombHitChance(mine) == 0.70,
+                "a bomber hits a city 95% of the time, a base 80%, a mine 70%");
+
+            const int drops = 6000;
+            foreach (Structure target in new[] { city, fort, mine })
+            {
+                int hits = 0, least = int.MaxValue, most = 0;
+                for (int i = 0; i < drops; i++)
+                {
+                    target.Life = target.MaxLife = 60;
+                    game.AttackStructure(bomber, target);
+                    int dealt = 60 - target.Life;
+                    if (dealt > 0) { hits++; least = Math.Min(least, dealt); most = Math.Max(most, dealt); }
+                }
+                double rate = hits / (double)drops, want = Game.BombHitChance(target);
+                Check(Math.Abs(rate - want) < 0.025 && least >= 1 && most <= 7,
+                    $"{target.GetType().Name}: {drops} drops hit {rate:P1} (rule {want:P0}), each for {least} to {most}");
+            }
+
+            city.Life = city.MaxLife;
+            var (bombHit, bombAverage, _) = game.EstimateStructureAttack(bomber, city);
+            var (tankHit, _, _) = game.EstimateStructureAttack(tank, city);
+            Check(bombHit == 0.95 && bombAverage > 3 && bombAverage < 5, $"the bomb sight quotes the same rule: hit {bombHit:P0}, about {bombAverage:0.0} damage");
+            Check(tankHit < 0.5, $"a tank driving at the same city still fights its defences ({tankHit:P0})");
+        }
+
+        private static void MissionFuelWarnings()
+        {
+            Game game = Plain(120, 8);
+            Player me = game.Players[0];
+            var city = AddCity(game, 0, 2, 3);
+            AddCity(game, 1, 119, 7);
+            var bomber = Place(game, new Bomber(), 0, 3, 3);
+            var escort = Place(game, new Fighter(), 0, 3, 4);
+            var near = new TilePosition(35, 3);   // 32 tiles: 4 rounds out, 5 back
+            var far = new TilePosition(59, 3);    // 56 tiles: 7 rounds out, 8 back
+
+            Game.MissionFuel check = game.BomberMissionFuel(bomber, near, me, false);
+            Check(check.Returns && check.RoundsNeeded == 9 && check.Fuel == 16 && check.Home == city,
+                $"a full bomber 32 tiles from its target comes back: needs {check.RoundsNeeded} rounds of fuel, has {check.Fuel}");
+
+            bomber.Fuel = 6;
+            check = game.BomberMissionFuel(bomber, near, me, false);
+            Check(!check.Returns && check.RoundsNeeded == 9 && check.Fuel == 6, "the same run on 6 rounds of fuel is a suicide mission");
+            Check(game.BomberMissionFuel(bomber, near, me, true).Returns, "with a tanker it is not");
+            bomber.Fuel = bomber.MaxFuel;
+
+            Game.MissionFuel bomberFar = game.BomberMissionFuel(bomber, far, me, false);
+            Game.MissionFuel escortFar = game.EscortMissionFuel(escort, bomber, far, me, false);
+            Check(bomberFar.Returns && !escortFar.Returns && escortFar.RoundsNeeded == 7 && escortFar.Fuel == 6,
+                $"escorts are judged separately: at 56 tiles the bomber returns but a fighter with {escortFar.Fuel} rounds cannot fly the {escortFar.RoundsNeeded} out");
+            Check(game.EscortMissionFuel(escort, bomber, near, me, false).Returns && game.EscortMissionFuel(escort, bomber, far, me, true).Returns,
+                "the fighter is fine on the short run, and on the long one beside a tanker");
+
+            Game nowhere = Plain(40, 6);
+            var lost = Place(nowhere, new Bomber(), 0, 3, 3);
+            Check(!nowhere.BomberMissionFuel(lost, new TilePosition(10, 3), nowhere.Players[0], false).Returns, "with no base or city to land at, no bomber comes back");
+
+            // The warning against what the engine then does
+            bool Flies(int fuel, out int left)
+            {
+                Game sky = Plain(120, 8);
+                var base0 = AddCity(sky, 0, 2, 3);
+                AddCity(sky, 1, 119, 7);
+                var plane = Place(sky, new Bomber(), 0, 3, 3);
+                plane.Fuel = fuel;
+                bool predicted = sky.BomberMissionFuel(plane, far, sky.Players[0], false).Returns;
+                plane.CurrentOrders.Type = OrderType.BombingRun;
+                sky.AddAutomaticOrder(new AutomaticOrder(plane, far, AutomaticOrderType.BombingRun));
+                for (int round = 0; round < 30 && plane.Life > 0 && plane.HomeBaseId == -1; round++)
+                {
+                    RunOrders(sky);
+                    if (plane.HomeBaseId != -1) break;
+                    sky.NextTurn(); sky.NextTurn();
+                    sky.ProductionMessages.Clear();
+                }
+                left = plane.Fuel;
+                bool home = plane.Life > 0 && plane.HomeBaseId == base0.StructureId;
+                return predicted == home && home == (fuel >= 15);
+            }
+            Check(Flies(16, out _) && Flies(15, out _), "flown for real, a bomber the check passes (15 or 16 rounds for a 15-round trip) lands at home");
+            Check(Flies(14, out _) && Flies(10, out _), "and one it warns about (14, 10) is lost on the way back");
+
+            // A tanker keeps the formation fuelled
+            Game tanked = Plain(120, 8);
+            AddCity(tanked, 0, 2, 3);
+            var thirsty = Place(tanked, new Bomber(), 0, 3, 3);
+            thirsty.Fuel = 2;
+            var wing = new Fighter { UnitId = tanked.NextUnitId(), OwnerId = 0, Position = new TilePosition(-1, -1), HomeBaseId = -1, Fuel = 1 };
+            tanked.Players[0].Units.Add(wing);
+            var run = new AutomaticOrder(thirsty, far, AutomaticOrderType.BombingRun) { HasTanker = true };
+            run.Escorts.Add(wing);
+            tanked.AddAutomaticOrder(run);
+            RunOrders(tanked);
+            Check(thirsty.Fuel == thirsty.MaxFuel && wing.Fuel == wing.MaxFuel, "a tanker on the mission tops up the bomber and its escorts each round");
+        }
+
+        private static void HydrogenBombRules()
+        {
+            Game game = Plain(30, 8);
+            Player me = game.Players[0];
+            var home = AddCity(game, 0, 2, 3);
+            home.Population = 40;
+
+            bool Refused(string because) =>
+                !CivicUpgrades.CanBuyHydrogenBomb(me, home, out string why) && why.Contains(because) && !CivicUpgrades.BuyHydrogenBomb(me, home);
+
+            me.AddResource(ResourceType.Uranium, CivicUpgrades.UraniumCostHydrogenBomb + 1);
+            Check(Refused("High Technology"), "the hydrogen bomb cannot be bought without High Technology");
+            me.HasHighTechnology = true;
+            Check(Refused("Industry"), "nor without Industry at the structure");
+            home.HasIndustry = true;
+            me.SetResource(ResourceType.Uranium, CivicUpgrades.UraniumCostHydrogenBomb - 1);
+            Check(Refused("uranium"), "nor without the uranium");
+            me.SetResource(ResourceType.Uranium, CivicUpgrades.UraniumCostHydrogenBomb + 1);
+            home.Population = CivicUpgrades.CostHydrogenBomb;
+            Check(Refused("populace"), $"nor by a structure that would be emptied ({CivicUpgrades.CostHydrogenBomb} citizens, one must stay)");
+
+            home.Population = 40;
+            Check(CivicUpgrades.BuyHydrogenBomb(me, home) && me.HydrogenBombs == 1 && home.Population == 40 - CivicUpgrades.CostHydrogenBomb
+                  && me.GetResource(ResourceType.Uranium) == 1,
+                $"with all four it is bought for {CivicUpgrades.CostHydrogenBomb} citizens and {CivicUpgrades.UraniumCostHydrogenBomb} uranium");
+            me.SetResource(ResourceType.Uranium, 20);
+            Check(Refused("already hold"), "a second cannot be bought while the first is unused");
+
+            // Dropped
+            var target = AddCity(game, 1, 20, 3);
+            var bomber = Place(game, new Bomber(), 0, 19, 3);
+            bool always = true;
+            for (int i = 0; i < 300; i++)
+            {
+                target.Life = target.MaxLife = 250;
+                always &= game.DropHydrogenBomb(bomber, target).DamageDealt == Game.HydrogenBombDamage;
+            }
+            Check(always && Game.HydrogenBombDamage == 100, "dropped 300 times it never misses and always does 100 damage");
+
+            target.MaxLife = 60; target.Life = 60;
+            var garrison = Place(game, new Army(), 1, 20, 3);
+            var order = new AutomaticOrder(bomber, target.Position, AutomaticOrderType.BombingRun) { HydrogenBomb = true };
+            me.HydrogenBombs--;   // the window takes it at take-off
+            game.AddAutomaticOrder(order);
+            RunOrders(game);
+            Check(target.Life == 0 && garrison.Life <= 0 && !game.Players[1].Units.Contains(garrison) && bomber.Life > 0,
+                "on a bombing run it levels a full-strength city and destroys the unit defending it, with no fight");
+            Check(me.HydrogenBombs == 0 && CivicUpgrades.CanBuyHydrogenBomb(me, home, out _), "once it is used the upgrade can be bought again");
+        }
+
+        private static void BuildingSapperStandsSentry()
+        {
+            Game game = TwoIslands();
+            Player me = game.Players[0];
+            var sapper = Place(game, new Sapper(), 0, 1, 1);
+            var free = Place(game, new Army(), 0, 2, 2);
+
+            Check(!sapper.IsOnSentry && game.UnitsToVisit(me).Contains(sapper), "an idle sapper is awake and offered by Next Unit");
+
+            sapper.StartBuildingBase(sapper.Position);
+            List<Unit> visit = game.UnitsToVisit(me);
+            Check(sapper.IsOnSentry, "a sapper that starts building a base goes on sentry");
+            Check(visit.Count == 1 && visit[0] == free, "Next Unit passes the building sapper by");
+
+            sapper.WakeUp();
+            Check(sapper.IsBuildingBase, "waking it (an enemy in view, or the Wake button) does not stop the build");
+
+            sapper.ResetBuild();
+            Check(!sapper.IsBuildingBase && !sapper.IsAsleep && game.UnitsToVisit(me).Contains(sapper),
+                "cancelling the build wakes it and puts it back in the cycle");
+
+            sapper.StartBuildingBridge(new TilePosition(1, 2));
+            Check(sapper.IsOnSentry, "building a bridge puts it on sentry too");
+            sapper.ResetBuild();
+
+            sapper.StartBuildingBase(sapper.Position);
+            TilePosition site = sapper.Position;
+            game.ProcessSapperBuilding(me);
+            Check(sapper.IsOnSentry && game.Map.GetTile(site).Structure == null, "it stays on sentry while the base is unfinished");
+            game.ProcessSapperBuilding(me);
+            Check(game.Map.GetTile(site).Structure is Base && !me.Units.Contains(sapper), "the base is still finished after two rounds, and the sapper is used up");
+        }
+
         private static void CivicUpgradeEffects()
         {
             // Industry: +12.5%. One unit is rarely quicker; a queue is.
@@ -1277,7 +1537,7 @@ namespace EmpireGame
 
             var bomber = Place(game, new Bomber(), 0, land[7].X, land[7].Y);
             var tanker = Place(game, new Tanker(), 0, land[8].X, land[8].Y);
-            var order = new AutomaticOrder(bomber, land[9], AutomaticOrderType.BombingRun) { PathIndex = 1, HasTanker = true, TankerUnit = tanker };
+            var order = new AutomaticOrder(bomber, land[9], AutomaticOrderType.BombingRun) { PathIndex = 1, HasTanker = true, TankerUnit = tanker, HydrogenBomb = true };
             order.CurrentPath.AddRange(new[] { land[7], land[8], land[9] });
             order.Escorts.Add(tanker);
             game.AutomaticOrdersQueue.Enqueue(order);

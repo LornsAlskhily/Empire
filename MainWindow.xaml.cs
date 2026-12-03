@@ -73,6 +73,8 @@ namespace EmpireGame
             ApplyShortcutTooltips();
             IncludeTankerCheckbox.Checked += (_, _) => TankerChoiceChanged();
             IncludeTankerCheckbox.Unchecked += (_, _) => TankerChoiceChanged();
+            HydrogenBombCheckbox.Checked += (_, _) => RefreshBombSight();
+            HydrogenBombCheckbox.Unchecked += (_, _) => RefreshBombSight();
 
             if (previewSettings != null)
             {
@@ -1824,11 +1826,12 @@ namespace EmpireGame
 
             Tile tile = game.Map.GetTile(tilePos);
 
-            // Check for units at this position (exclude satellites and sappers - they're untouchable)
+            // Check for units at this position (satellites are not picked by a click). A building
+            // sapper IS: it is on sentry, so Next Unit never reaches it, and a click is the only
+            // way to get to its Cancel Build button.
             List<Unit> friendlyUnits = tile.Units
                 .Where(u => u.OwnerId == game.CurrentPlayer.PlayerId &&
-                            !(u is Satellite) &&
-                            !(u is Sapper sapper && (sapper.IsBuildingBase || sapper.IsBuildingBridge)))
+                            !(u is Satellite))
                 .ToList();
 
             if (friendlyUnits.Count > 1)
@@ -1861,9 +1864,9 @@ namespace EmpireGame
 
         private void HandlePatrolWaypointSelection(TilePosition tilePos)
         {
-            if (patrolWaypoints.Count >= 2)
+            if (patrolWaypoints.Count >= Game.MaxPatrolWaypoints)
             {
-                AddMessage("Maximum 2 waypoints. Remove last waypoint or start patrol.", MessageType.Warning);
+                AddMessage($"Maximum {Game.MaxPatrolWaypoints} waypoints. Remove last waypoint or start patrol.", MessageType.Warning);
                 return;
             }
 
@@ -1885,7 +1888,7 @@ namespace EmpireGame
 
             AddMessage($"Waypoint {patrolWaypoints.Count} set at ({tilePos.X}, {tilePos.Y})", MessageType.Info);
 
-            if (patrolWaypoints.Count == 2)
+            if (patrolWaypoints.Count == Game.MaxPatrolWaypoints)
             {
                 AddMessage("Maximum waypoints set. Click 'Start Patrol' to begin.", MessageType.Info);
             }
@@ -1909,34 +1912,11 @@ namespace EmpireGame
                 return;
             }
 
-            // Build the complete patrol route: Start → WP1 → WP2 → WP1 → Start
-            List<TilePosition> fullRoute = new List<TilePosition>();
-            fullRoute.Add(patrolStartPosition);  // Index 0 - Start
+            // Start, then each waypoint in turn, then round again (Game.PatrolCircuit)
+            List<TilePosition> fullRoute = Game.PatrolCircuit(patrolStartPosition, patrolWaypoints);
 
-            // Add all waypoints (going out)
-            foreach (TilePosition wp in patrolWaypoints)
-            {
-                fullRoute.Add(wp);  // WP1, WP2
-            }
-
-            // Return path - EXCLUDE the last waypoint (we're already there)
-            // Go backwards through waypoints, stopping before the last one
-            for (int i = patrolWaypoints.Count - 2; i >= 0; i--)
-            {
-                fullRoute.Add(patrolWaypoints[i]);  // WP1 only (not WP2 again)
-            }
-
-            // Complete the loop back to start
-            fullRoute.Add(patrolStartPosition);
-
-            // Debug message
-            string routeDebug = "Patrol route: ";
-            for (int i = 0; i < fullRoute.Count; i++)
-            {
-                routeDebug += $"({fullRoute[i].X},{fullRoute[i].Y})";
-                if (i < fullRoute.Count - 1) routeDebug += " → ";
-            }
-            AddMessage(routeDebug, MessageType.Info);
+            AddMessage("Patrol route: " + string.Join(" → ", fullRoute.Select(p => $"({p.X},{p.Y})"))
+                       + $" → back to ({patrolStartPosition.X},{patrolStartPosition.Y}), and round again", MessageType.Info);
 
             // Create patrol order
             AutomaticOrder patrolOrder = new AutomaticOrder(unitOnPatrol, patrolStartPosition, AutomaticOrderType.Patrol);
@@ -2453,9 +2433,16 @@ namespace EmpireGame
                 else
                 {
                     state.Lines.Add(($"{structure.GetName()}  {structure.Life}/{structure.MaxLife}  ({OwnerName(structure.OwnerId)})", MapRenderer.PlayerBrush(structure.OwnerId)));
-                    var (hit, average, most) = game.EstimateStructureAttack(bomber, structure);
-                    state.Lines.Add((hit <= 0 ? "The bombs cannot hurt it"
-                        : $"Hit {hit:P0}  \u00b7  about {average:0.#} damage (up to {most})", hit <= 0 ? bad : good));
+                    if (HydrogenBombCheckbox.IsChecked == true)
+                    {
+                        state.Lines.Add(($"Hydrogen bomb: certain hit  \u00b7  {Game.HydrogenBombDamage} damage", good));
+                    }
+                    else
+                    {
+                        var (hit, average, most) = game.EstimateStructureAttack(bomber, structure);
+                        state.Lines.Add((hit <= 0 ? "The bombs cannot hurt it"
+                            : $"Hit {hit:P0}  \u00b7  about {average:0.#} damage (up to {most})", hit <= 0 ? bad : good));
+                    }
                 }
             }
 
@@ -3417,6 +3404,12 @@ namespace EmpireGame
             IncludeTankerCheckbox.IsChecked = false;
             IncludeTankerCheckbox.IsEnabled = false;
             AvailableTankerText.Text = "No tanker available";
+            bool holdsBomb = game.CurrentPlayer.HydrogenBombs > 0;
+            HydrogenBombCheckbox.IsChecked = false;
+            HydrogenBombCheckbox.IsEnabled = holdsBomb;
+            HydrogenBombText.Text = holdsBomb
+                ? $"Certain hit, {Game.HydrogenBombDamage} damage, and every enemy unit on the tile. Spent when the bomber takes off."
+                : "No hydrogen bomb held (a civic upgrade)";
             _pendingBombTarget = null;
             StartBombingRunButton.IsEnabled = false;
             BombTargetText.Text = "— click map to select —";
@@ -5199,7 +5192,9 @@ namespace EmpireGame
                     if (missionOrder.Escorts.Count > 0)
                         lines.AppendLine($"🛡 Escorts: {string.Join(", ", missionOrder.Escorts.Select(e => e.GetName()))}");
                     if (missionOrder.HasTanker)
-                        lines.Append("⛽ Tanker included");
+                        lines.AppendLine("⛽ Tanker included");
+                    if (missionOrder.HydrogenBomb)
+                        lines.Append("☢ Carrying the hydrogen bomb");
                     MissionEscortText.Text = lines.ToString().TrimEnd();
                     MissionEscortText.Visibility = Visibility.Visible;
                 }
@@ -5334,13 +5329,13 @@ namespace EmpireGame
                 }
 
                 patrolStartPosition = homeBase.Position;
-                PatrolInstructionsText.Text = $"Patrol will start from {homeBase.GetName()} at ({homeBase.Position.X}, {homeBase.Position.Y}). Click on map to set waypoints (max 2).";
+                PatrolInstructionsText.Text = $"Patrol will start from {homeBase.GetName()} at ({homeBase.Position.X}, {homeBase.Position.Y}). Click on map to set waypoints (up to {Game.MaxPatrolWaypoints}); it visits each in turn, returns here, and goes round again.";
             }
             else
             {
                 // For ground/sea units, start from current position
                 patrolStartPosition = selectedUnit.Position;
-                PatrolInstructionsText.Text = $"Starting from current position. Click on map to set waypoints (max 2).";
+                PatrolInstructionsText.Text = $"Starting from current position. Click on map to set waypoints (up to {Game.MaxPatrolWaypoints}); it visits each in turn, returns here, and goes round again.";
             }
 
             unitOnPatrol = selectedUnit;
@@ -5455,16 +5450,36 @@ namespace EmpireGame
             var targetPos = _pendingBombTarget.Value;
 
             // ── Warnings ────────────────────────────────────────────────────────
-            // Fuel warning: round trip requires MaxFuel/2 tiles, no tanker means stranded
-            int pathDist = bomberForMission.FlightPath?.Count > 0 ? bomberForMission.FlightPath.Count - 1 : 0;
+            // Fuel against distance, from the fuel actually in the tanks (Game.BomberMissionFuel).
+            // The bomber first, then each escort by itself: a fighter carries far less.
             bool hasTankerChecked = IncludeTankerCheckbox.IsChecked == true;
-            int safeRange = Bomber.EffectiveRangeTiles(bomberForMission, false);
-            bool fuelShort = pathDist > safeRange && !hasTankerChecked;
-            if (fuelShort)
+            Game.MissionFuel bomberFuel = game.BomberMissionFuel(bomberForMission, targetPos, game.CurrentPlayer, hasTankerChecked);
+            if (!bomberFuel.Returns)
+            {
+                string why = bomberFuel.Home == null
+                    ? "You have no base or city for it to land at."
+                    : $"Reaching the target and getting back to {bomberFuel.Home.GetName()} takes {bomberFuel.RoundsNeeded} rounds of fuel. The bomber has {bomberFuel.Fuel}.";
+                if (!MessageDialog.Confirm(this,
+                    $"⚠ SUICIDE MISSION\n\n{why}\n\nThe bomber will not come back. Launch anyway?",
+                    "Suicide Mission"))
+                    return;
+            }
+
+            var doomed = new List<string>();
+            for (int idx = 0; idx < AvailableEscortsList.Items.Count && idx < _availableEscortUnits.Count; idx++)
+            {
+                var row = AvailableEscortsList.ItemContainerGenerator.ContainerFromIndex(idx) as ListBoxItem;
+                if (row?.IsSelected != true || !(_availableEscortUnits[idx] is AirUnit chosen)) continue;
+                Game.MissionFuel escortFuel = game.EscortMissionFuel(chosen, bomberForMission, targetPos, game.CurrentPlayer, hasTankerChecked);
+                if (!escortFuel.Returns)
+                    doomed.Add($"{chosen.GetName()}: has {escortFuel.Fuel} rounds of fuel, the flight out takes {escortFuel.RoundsNeeded}");
+            }
+            if (doomed.Count > 0)
             {
                 if (!MessageDialog.Confirm(this,
-                    $"⚠ WARNING: Target is {pathDist} tiles away but bomber can only RTB from {safeRange} tiles without a tanker.\n\nThe bomber may not make it back. Proceed anyway?",
-                    "Fuel Risk"))
+                    "⚠ ESCORTS WILL NOT COME BACK\n\n" + string.Join("\n", doomed)
+                    + "\n\nThey run dry before the target and are lost. Deselect them, or include a tanker. Launch anyway?",
+                    "Escort Fuel"))
                     return;
             }
 
@@ -5490,6 +5505,14 @@ namespace EmpireGame
             bomberForMission.CurrentOrders.Type = OrderType.BombingRun;
 
             var order = new AutomaticOrder(bomberForMission, targetPos, AutomaticOrderType.BombingRun);
+
+            // The hydrogen bomb is loaded, and spent, when the bomber takes off
+            if (HydrogenBombCheckbox.IsChecked == true && game.CurrentPlayer.HydrogenBombs > 0)
+            {
+                order.HydrogenBomb = true;
+                game.CurrentPlayer.HydrogenBombs--;
+                AddMessage("☢️ Hydrogen bomb loaded. The civic upgrade can be bought again.", MessageType.Warning);
+            }
 
             // Add selected escorts and pull them off the map (Option B).
             // Iterate by container index — Items.IndexOf on display strings returns the
@@ -5598,6 +5621,13 @@ namespace EmpireGame
             {
                 mission.TankerUnit.Position = bomber.Position;
                 game.Map.GetTile(bomber.Position).Units.Add(mission.TankerUnit);
+            }
+
+            // A bomb that was never dropped goes back into store
+            if (mission.HydrogenBomb)
+            {
+                game.CurrentPlayer.HydrogenBombs++;
+                AddMessage("☢️ Hydrogen bomb returned to store.", MessageType.Info);
             }
 
             bomber.CurrentOrders.Type = OrderType.None;
@@ -7434,6 +7464,14 @@ namespace EmpireGame
                                           p.GetResource(ResourceType.Oil) >= OilCostHighTechnology &&
                                           (pop - CostHighTechnology >= 1);
 
+            UpgHydrogenBombButton.Content = MakeUpgradeContent("H-Bomb", p.HydrogenBombs > 0,
+                ("People", CivicUpgrades.CostHydrogenBomb), ("Atom", CivicUpgrades.UraniumCostHydrogenBomb));
+            bool canBuyBomb = CivicUpgrades.CanBuyHydrogenBomb(p, s, out string noBomb);
+            UpgHydrogenBombButton.IsEnabled = own && canBuyBomb;
+            UpgHydrogenBombButton.ToolTip = noBomb
+                ?? $"One bombing run that cannot miss and does {Game.HydrogenBombDamage} damage. Costs {CivicUpgrades.CostHydrogenBomb} populace and {CivicUpgrades.UraniumCostHydrogenBomb} uranium; buy again after it is used.";
+            System.Windows.Controls.ToolTipService.SetShowOnDisabled(UpgHydrogenBombButton, true);
+
             UpgConscriptButton.Content = MakeUpgradeContent("Conscript", false, ("People", CostConscript));
             UpgConscriptButton.IsEnabled = own && (pop - CostConscript >= 1);
 
@@ -7626,6 +7664,15 @@ namespace EmpireGame
             if (selectedStructure != null && CivicUpgrades.BuyHighTechnology(game.CurrentPlayer, selectedStructure))
             {
                 AddMessage("☢️ High Technology researched — uranium deposits are now visible on the map and can be mined.", MessageType.Success);
+                AfterUpgrade();
+            }
+        }
+
+        private void UpgHydrogenBomb_Click(object sender, RoutedEventArgs e)
+        {
+            if (selectedStructure != null && CivicUpgrades.BuyHydrogenBomb(game.CurrentPlayer, selectedStructure))
+            {
+                AddMessage($"☢️ Hydrogen bomb built. Arm it on a bomber's next bombing run: a certain hit for {Game.HydrogenBombDamage} damage.", MessageType.Success);
                 AfterUpgrade();
             }
         }

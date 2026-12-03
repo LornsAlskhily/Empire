@@ -10,7 +10,8 @@ public static class CivicUpgrades
     public const int CostIndustry = 15, CostFortify = 15, CostWatchtower = 12, CostHousing = 15,
                      CostTreasury = 30, CostMilitary1 = 40, CostMilitary2 = 40, CostConscript = 8,
                      CostRepair = 12, SteelCostMilitary2 = 10,
-                     CostHighTechnology = 50, OilCostHighTechnology = 3;
+                     CostHighTechnology = 50, OilCostHighTechnology = 3,
+                     CostHydrogenBomb = 15, UraniumCostHydrogenBomb = 4;
 
     /// <summary>
     /// Life one Repair restores. It used to restore everything at once: sixty life on a
@@ -115,6 +116,31 @@ public static class CivicUpgrades
         if (!SpendPop(s, CostHighTechnology)) return false;
         p.AddResource(ResourceType.Oil, -OilCostHighTechnology);
         p.HasHighTechnology = true;
+        return true;
+    }
+
+    /// <summary>
+    /// One hydrogen bomb, for one bombing run (Game.DropHydrogenBomb). It needs High
+    /// Technology, Industry at the structure that builds it, uranium and people, and is
+    /// spent when a bomber takes off with it: the player holds one at most, and buys again.
+    /// Uranium comes in at a quarter a round from each mine, so four is sixteen mine-rounds.
+    /// </summary>
+    public static bool CanBuyHydrogenBomb(Player p, Structure s, out string reason)
+    {
+        reason = p.HydrogenBombs > 0 ? "You already hold one. Use it before buying another."
+               : !p.HasHighTechnology ? "Needs High Technology."
+               : !s.HasIndustry ? "Needs Industry at this structure."
+               : p.GetResource(ResourceType.Uranium) < UraniumCostHydrogenBomb ? $"Needs {UraniumCostHydrogenBomb} uranium."
+               : s.Population - CostHydrogenBomb < 1 ? $"Needs {CostHydrogenBomb + 1} populace here."
+               : null;
+        return reason == null;
+    }
+
+    public static bool BuyHydrogenBomb(Player p, Structure s)
+    {
+        if (!CanBuyHydrogenBomb(p, s, out _) || !SpendPop(s, CostHydrogenBomb)) return false;
+        p.AddResource(ResourceType.Uranium, -UraniumCostHydrogenBomb);
+        p.HydrogenBombs = 1;
         return true;
     }
 
