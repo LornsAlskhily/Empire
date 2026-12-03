@@ -43,6 +43,7 @@ namespace EmpireGame
             Section("Who may attack whom", AttackRules);
             Section("Submarines: diving, air and detection", SubmarineRules);
             Section("Patrol boats in deep water", PatrolBoatDeepWater);
+            Section("Next Unit leaves units on a route until last", RoutedUnitsComeLast);
             Section("A map seed gives the same map again", SeededMaps);
             Section("Save and load", SaveRoundTrip);
 
@@ -697,6 +698,47 @@ namespace EmpireGame
             }
             double atCoast = RoundWin(TerrainType.CoastalWater), inDeep = RoundWin(TerrainType.Ocean);
             Check(inDeep > atCoast + 0.02, $"a destroyer wins a round against it more often in open ocean ({inDeep:P0}) than at the coast ({atCoast:P0})");
+        }
+
+        private static void RoutedUnitsComeLast()
+        {
+            Game game = TwoIslands();
+            Player me = game.Players[0];
+            var routed = Place(game, new Tank(), 0, 1, 1);
+            var free = Place(game, new Army(), 0, 2, 2);
+            var asleep = Place(game, new Army(), 0, 1, 3);
+            asleep.Sleep();
+
+            Check(!game.HasPlannedRoute(routed), "a unit with no orders has no planned route");
+            game.AddAutomaticOrder(routed, new TilePosition(3, 4), AutomaticOrderType.MoveTo);
+            routed.MovementPoints = 0.5;   // moved as far as it could; not enough left for another tile
+            Check(game.HasPlannedRoute(routed) && !game.HasPlannedRoute(free), "a waypoint gives it one");
+
+            List<Unit> visit = game.UnitsToVisit(me);
+            Check(visit.Count == 1 && visit[0] == free, "Next Unit offers the unit still waiting for an order, not the one on a route");
+
+            free.SkipThisTurn();
+            visit = game.UnitsToVisit(me);
+            Check(visit.Count == 1 && visit[0] == routed, "with no other active unit left, it goes to the one on a route");
+
+            game.CancelAutomaticOrders(routed);
+            free.IsSkippedThisTurn = false;
+            visit = game.UnitsToVisit(me);
+            Check(!game.HasPlannedRoute(routed) && visit.Count == 2 && visit.Contains(routed) && visit.Contains(free),
+                "cancelling the route puts it back among the units waiting for an order");
+
+            free.CurrentOrders.Type = OrderType.Patrol;
+            free.CurrentOrders.PatrolWaypoints.Add(new TilePosition(3, 3));
+            free.CurrentOrders.PatrolWaypoints.Add(new TilePosition(0, 0));
+            visit = game.UnitsToVisit(me);
+            Check(game.HasPlannedRoute(free) && visit.Count == 1 && visit[0] == routed, "a unit on patrol counts as on a route too");
+            free.CurrentOrders.Type = OrderType.None;
+            free.CurrentOrders.PatrolWaypoints.Clear();
+
+            game.AddAutomaticOrder(routed, new TilePosition(3, 4), AutomaticOrderType.MoveTo);
+            routed.MovementPoints = 0;
+            free.SkipThisTurn();
+            Check(game.UnitsToVisit(me).Count == 0, "a unit with no movement at all is never offered, and neither is one asleep");
         }
 
         // ───────────────────────── map seed, save and load ─────────────────────────
