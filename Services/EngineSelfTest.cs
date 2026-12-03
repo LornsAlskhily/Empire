@@ -46,6 +46,8 @@ namespace EmpireGame
             Section("Next Unit leaves units on a route until last", RoutedUnitsComeLast);
             Section("Civic upgrades do what they say, and no more", CivicUpgradeEffects);
             Section("The AI buys civic upgrades", AiCivicUpgrades);
+            Section("A unit on a route uses its whole move", RouteProgress);
+            Section("Patrolling aircraft refuel", PatrolRefuelling);
             Section("Aircraft fly in a straight line", AirPaths);
             Section("Experience, veterans and elites", ExperienceRules);
             Section("Supply lines through a tile", SupplyLineInfoOnTiles);
@@ -858,6 +860,145 @@ namespace EmpireGame
             done.game.CurrentPlayerIndex = 1;
             new AIController(done.game).ExecuteAITurn(done.ai);
             Check(done.ai.Units.Count > before, "once it has its upgrades it spends spare populace on conscripts");
+        }
+
+        private static Game Plain(int width, int height)
+        {
+            var game = new Game(width, height, 2, 0, 0, 0);
+            for (int x = 0; x < width; x++)
+                for (int y = 0; y < height; y++)
+                    game.Map.GetTile(new TilePosition(x, y)).Terrain = TerrainType.Plains;
+            return game;
+        }
+
+        // Runs the human's automatic orders the way the window does at the start of a turn
+        private static void RunOrders(Game game)
+        {
+            var orders = game.AutomaticOrdersQueue.ToList();
+            game.AutomaticOrdersQueue.Clear();
+            foreach (AutomaticOrder order in orders)
+            {
+                var (again, spotted) = game.ProcessAutomaticOrder(order, null, null).GetAwaiter().GetResult();
+                if (again && !spotted) game.AutomaticOrdersQueue.Enqueue(order);
+            }
+        }
+
+        private static void RouteProgress()
+        {
+            Game game = Plain(30, 6);
+            var army = Place(game, new Army(), 0, 1, 2);
+            foreach (Player p in game.Players) p.UpdateVision(game.Map);
+            game.AddAutomaticOrder(army, new TilePosition(20, 2), AutomaticOrderType.MoveTo);
+            RunOrders(game);
+            Check(army.Position.X == 3 && army.MovementPoints == 0, $"on open ground an Army goes 2 tiles on the turn its route is set (at x={army.Position.X}, {army.MovementPoints} left)");
+            var log = new List<string>();
+            for (int round = 0; round < 4; round++)
+            {
+                int before = army.Position.X;
+                Round(game);
+                RunOrders(game);
+                log.Add($"{army.Position.X - before} tiles, {army.MovementPoints} left");
+            }
+            Check(army.Position.X == 11, "and 2 tiles every round after: " + string.Join("; ", log));
+            Check(game.RouteHoldReason(army) == null, "with nothing in its way there is no reason to report");
+
+            // Friendly units on the road ahead
+            Game road = Plain(30, 6);
+            var walker = Place(road, new Army(), 0, 1, 2);
+            Place(road, new Army(), 0, 2, 2).IsOnSentry = true;          // one of your own, standing on the route
+            Place(road, new OrbitingSatellite(), 0, 3, 2);               // your satellite passing over it
+            road.AddAutomaticOrder(walker, new TilePosition(20, 2), AutomaticOrderType.MoveTo);
+            RunOrders(road);
+            Check(walker.Position.X == 3 && walker.MovementPoints == 0,
+                $"your own unit on the route, or your satellite over it, does not stop a routed unit (it used to; now at x={walker.Position.X} with {walker.MovementPoints} left)");
+
+            Game full = Plain(30, 1);   // one tile wide: no way round
+            var held = Place(full, new Army(), 0, 1, 0);
+            for (int i = 0; i < Game.MaxUnitsPerTile; i++) Place(full, new Army(), 0, 3, 0);
+            full.AddAutomaticOrder(held, new TilePosition(20, 0), AutomaticOrderType.MoveTo);
+            RunOrders(full);
+            string why = full.RouteHoldReason(held);
+            Check(held.Position.X == 2 && held.MovementPoints == 1 && why != null && why.Contains("already holds"),
+                $"a tile already holding {Game.MaxUnitsPerTile} of your units does, and the unit says so: \"{why}\"");
+
+            // Ground it cannot afford this turn
+            Game rough = Plain(30, 1);
+            for (int x = 3; x < 30; x += 2) rough.Map.GetTile(new TilePosition(x, 0)).Terrain = TerrainType.Forest;
+            var slow = Place(rough, new Army(), 0, 1, 0);
+            rough.AddAutomaticOrder(slow, new TilePosition(20, 0), AutomaticOrderType.MoveTo);
+            RunOrders(rough);
+            why = rough.RouteHoldReason(slow);
+            Check(slow.Position.X == 2 && slow.MovementPoints == 1 && why != null && why.Contains("Forest") && why.Contains("1.5"),
+                $"stopped by ground it cannot afford this turn, it says which and what it costs: \"{why}\"");
+        }
+
+        private static void PatrolRefuelling()
+        {
+            (Game game, City city, Fighter fighter) Patrol(int farthestX, bool fullAirport)
+            {
+                Game game = Plain(70, 8);
+                var city = (City)AddCity(game, 0, 2, 3);
+                AddCity(game, 1, 69, 7);
+                if (fullAirport)
+                    for (int i = 0; i < City.MAX_AIRPORT_CAPACITY; i++)
+                    {
+                        var parked = new Fighter { UnitId = game.NextUnitId(), OwnerId = 0, Position = new TilePosition(-1, -1), HomeBaseId = city.StructureId };
+                        game.Players[0].Units.Add(parked);
+                        city.Airport.Add(parked);
+                    }
+                var fighter = Place(game, new Fighter(), 0, 3, 3);
+                var order = new AutomaticOrder(fighter, city.Position, AutomaticOrderType.Patrol) { CurrentWaypointIndex = 1 };
+                order.PatrolWaypoints = new List<TilePosition> { city.Position, new TilePosition(farthestX, 3), city.Position };
+                game.AddAutomaticOrder(order);
+                RunOrders(game);
+                return (game, city, fighter);
+            }
+
+            int Fly(Game game, Fighter fighter, int rounds, out int lowest, out int refuels)
+            {
+                lowest = fighter.Fuel; refuels = 0;
+                int flown = 0;
+                for (; flown < rounds && fighter.Life > 0; flown++)
+                {
+                    game.NextTurn(); game.NextTurn();
+                    game.ProductionMessages.Clear();
+                    int before = fighter.Fuel;
+                    lowest = Math.Min(lowest, before);
+                    if (fighter.Life > 0) RunOrders(game);
+                    if (fighter.Fuel > before) refuels++;
+                }
+                return flown;
+            }
+
+            var normal = Patrol(18, fullAirport: false);
+            Fly(normal.game, normal.fighter, 20, out int low, out int topUps);
+            Check(normal.fighter.Life > 0 && topUps >= 3 && normal.game.HasPlannedRoute(normal.fighter),
+                $"a Fighter patrolling out and back to a city refuels there each time round ({topUps} times in 20 rounds, lowest fuel {low}) and keeps patrolling");
+
+            var crowded = Patrol(18, fullAirport: true);
+            Fly(crowded.game, crowded.fighter, 20, out low, out topUps);
+            Check(crowded.fighter.Life > 0 && topUps >= 3 && crowded.city.Airport.Count == City.MAX_AIRPORT_CAPACITY,
+                $"it does so even when the city's airport is full ({topUps} refuels): that used to end the patrol silently and the Fighter then ran dry");
+
+            var tooFar = Patrol(55, fullAirport: false);
+            Fly(tooFar.game, tooFar.fighter, 30, out low, out topUps);
+            Check(tooFar.fighter.Life > 0 && low >= 1 && topUps >= 2,
+                $"given a patrol longer than its fuel, it turns back to refuel instead of crashing (lowest fuel {low}, {topUps} refuels in 30 rounds)");
+
+            // An aircraft with no orders does run dry, and now says so
+            Game lost = Plain(20, 6);
+            AddCity(lost, 0, 1, 1); AddCity(lost, 1, 18, 4);
+            var stray = Place(lost, new Fighter(), 0, 10, 3);
+            var said = new List<string>();
+            for (int round = 0; round < 8 && stray.Life > 0; round++)
+            {
+                lost.NextTurn(); lost.NextTurn();
+                said.AddRange(lost.ProductionMessages);
+                lost.ProductionMessages.Clear();
+            }
+            Check(stray.Life <= 0 && !lost.Players[0].Units.Contains(stray), "(a Fighter left in the air with no orders still runs out of fuel)");
+            Check(said.Any(m => m.Contains("fuel for this round only") && m.Contains("(10,3)")), "the player is warned the round before, with where it is");
+            Check(said.Any(m => m.Contains("ran out of fuel and crashed") && m.Contains("(10,3)")), "and is told when it crashes (it used to vanish without a word)");
         }
 
         private static void AirPaths()

@@ -19,6 +19,10 @@ public class AutomaticOrder
     public List<TilePosition> PatrolWaypoints { get; set; }
     public int CurrentWaypointIndex { get; set; }
 
+    // A patrolling aircraft that has left its route to refuel at the nearest base or city.
+    // CurrentPath then leads there; the patrol resumes from the same waypoint afterwards.
+    public bool RefuelDetour { get; set; }
+
     // For bombing run orders
     public List<Unit> Escorts { get; set; }
     public bool HasTanker { get; set; }

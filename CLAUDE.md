@@ -110,6 +110,13 @@ until it is given a row there):
 - *Patrol boats* are coastal craft: on `TerrainType.Ocean` a tile costs `PatrolBoat.DeepWaterMoveCost` (1.5) and
   Toughness counts at `DeepWaterToughness` (0.6) in `Game.GetCombatTerms`.
 
+**Routes, stacking and fuel**: a tile holds up to `Game.MaxUnitsPerTile` (3) of one player's units, satellites
+not counted, for manual moves and for routes and patrols alike (`TileIsFullFor`). `Game.RouteHoldReason` says
+why a routed unit has stopped with movement left; the unit panel shows it. Aircraft burn one fuel at the start
+of each round in the air; the player is warned at 1 and told of a crash. A patrolling aircraft refuels by touch
+and go at any of its owner's bases or cities on its route (no hangar space needed) and, when its fuel is down to
+the flight home plus one round, leaves the route to refuel and then resumes (`AutomaticOrder.RefuelDetour`).
+
 **Aircraft paths**: `Map.FindPath` returns `Map.StraightLine` for an `AirUnit` with no search, because no tile
 costs an aircraft more than 1 or refuses it. If aircraft are ever given something to avoid, that shortcut has to
 go back to the search.

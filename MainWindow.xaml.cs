@@ -38,7 +38,7 @@ namespace EmpireGame
         private int currentUnitIndex = 0;
         private int currentStructureIndex = 0;
 
-        private const int MAX_UNITS_PER_TILE = 3;
+        private const int MAX_UNITS_PER_TILE = Game.MaxUnitsPerTile;
 
         private MessageLog messageLog;
 
@@ -2568,6 +2568,11 @@ namespace EmpireGame
                 RoutePanel.Visibility = Visibility.Collapsed;
             }
 
+            // Why it has stopped short with movement left, if it has
+            string held = game.RouteHoldReason(unit);
+            RouteHoldText.Text = held ?? "";
+            RouteHoldText.Visibility = held != null ? Visibility.Visible : Visibility.Collapsed;
+
             // Set unit icon and player color border
             UpdateUnitIcon(unit);
 
@@ -4584,7 +4589,7 @@ namespace EmpireGame
                 .Where(u => u.OwnerId == game.CurrentPlayer.PlayerId && !(u is Satellite))
                 .ToList();
 
-            if (friendlyUnitsAtDestination.Count >= MAX_UNITS_PER_TILE)
+            if (friendlyUnitsAtDestination.Count(u => !ReferenceEquals(u, unit)) >= MAX_UNITS_PER_TILE)
             {
                 AddMessage($"Cannot stack more than {MAX_UNITS_PER_TILE} units on one tile!", MessageType.Warning);
                 return;
@@ -6671,6 +6676,10 @@ namespace EmpireGame
                     game.AutomaticOrdersQueue.Enqueue(order);
                 }
             }
+
+            // Anything the orders had to say (an aircraft turning back for fuel)
+            while (game.ProductionMessages.Count > 0)
+                AddEngineMessage(game.ProductionMessages.Dequeue());
 
             // An aircraft that just landed by order is now in a hangar, off-map — don't
             // leave it selected, or the unit panel's commands act on a unit with no tile.
