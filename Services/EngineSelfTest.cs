@@ -53,6 +53,7 @@ namespace EmpireGame
             Section("Patrolling aircraft refuel", PatrolRefuelling);
             Section("A patrol visits each waypoint in turn", PatrolVisitsEachWaypoint);
             Section("Bombs hit by the size of the target", BombsHitByTargetSize);
+            Section("Guns against walls", GunsAgainstWalls);
             Section("Suicide missions are spotted before take-off", MissionFuelWarnings);
             Section("The hydrogen bomb", HydrogenBombRules);
             Section("Upkeep and homes", UpkeepAndHomes);
@@ -852,14 +853,26 @@ namespace EmpireGame
                     if (dealt > 0) { hits++; least = Math.Min(least, dealt); most = Math.Max(most, dealt); }
                 }
                 double rate = hits / (double)drops, want = Game.BombHitChance(target);
-                Check(Math.Abs(rate - want) < 0.025 && least >= 1 && most <= 7,
+                Check(Math.Abs(rate - want) < 0.035 && least == 6 && most == 14,
                     $"{target.GetType().Name}: {drops} drops hit {rate:P1} (rule {want:P0}), each for {least} to {most}");
             }
 
             city.Life = city.MaxLife;
             var (bombHit, bombAverage, _) = game.EstimateStructureAttack(bomber, city);
             var (tankHit, _, _) = game.EstimateStructureAttack(tank, city);
-            Check(bombHit == 0.95 && bombAverage > 3 && bombAverage < 5, $"the bomb sight quotes the same rule: hit {bombHit:P0}, about {bombAverage:0.0} damage");
+            Check(bombHit == 0.95 && bombAverage > 9.5 && bombAverage < 10.5, $"the bomb sight quotes the same rule: hit {bombHit:P0}, about {bombAverage:0.0} damage");
+
+            // One scale for everything that hits a structure: damage goes with Power, whatever carries it
+            var armed = new Unit[] { new Army(), new AntiAircraft(), new Fighter(), new Destroyer(), new Tank(), new Artillery(), new Battleship(), new Bomber() };
+            var averages = armed.Select(u => { city.Life = city.MaxLife; return (Unit: u, Average: game.EstimateStructureAttack(u, city).AverageDamage); }).ToList();
+            bool inOrder = true;
+            for (int i = 1; i < averages.Count; i++)
+                inOrder &= averages[i].Unit.Attack < averages[i - 1].Unit.Attack || averages[i].Average >= averages[i - 1].Average;
+            Check(inOrder && armed.All(u => Game.StructureDamage(50, u) == Math.Max(1, (int)Math.Round(u.Attack * 1.0)))
+                  && Math.Abs(averages.Last().Average - averages.First(a => a.Unit is Battleship).Average) < 1e-9,
+                "a hit's damage follows Power for every unit, bombs included: " + string.Join(", ", averages.Select(a => $"{a.Unit.GetName()} {a.Average:0.#}")));
+            double bomberPerRun = 0.95 * averages.Last().Average, tankPerAttack = Game.StructureHitChance(new Tank(), city) * averages.First(a => a.Unit is Tank).Average;
+            Check(bomberPerRun > 3 * tankPerAttack, $"a bombing run on a city is now worth {bomberPerRun:0.0} life on average, against a tank attack's {tankPerAttack:0.0}");
             Check(tankHit < 0.5, $"a tank driving at the same city still fights its defences ({tankHit:P0})");
         }
 
@@ -1873,6 +1886,68 @@ namespace EmpireGame
             Check(!NewsDesk.Compose(g, 0, new Random(2)).Any(n => n.Contains("Market Watch")), "with prices unmoved since, it says nothing more");
         }
 
+
+        private static void GunsAgainstWalls()
+        {
+            Game game = Plain(30, 8);
+            var city = AddCity(game, 0, 15, 4);
+            AddCity(game, 1, 28, 6);
+            var fort = game.CreateStructure(typeof(Base), new TilePosition(20, 4), 0);
+            game.Players[0].Structures.Add(fort);
+
+            double tankOnCity = Game.StructureHitChance(new Tank(), city), gunOnCity = Game.StructureHitChance(new Artillery(), city);
+            double shipOnCity = Game.StructureHitChance(new Battleship(), city), armyOnCity = Game.StructureHitChance(new Army(), city);
+            Check(armyOnCity < tankOnCity && tankOnCity < gunOnCity && gunOnCity < shipOnCity && tankOnCity > 0.4 && tankOnCity < 0.5 && armyOnCity < 0.2,
+                $"more Power lands more often on a full-strength city: Army {armyOnCity:P0}, Tank {tankOnCity:P0}, Artillery {gunOnCity:P0}, Battleship {shipOnCity:P0}");
+            Check(Game.StructureHitChance(new Tank(), fort) > tankOnCity, "a base's lower walls are easier to hit than a city's");
+            city.Life = city.MaxLife / 4;
+            Check(Game.StructureHitChance(new Tank(), city) > tankOnCity, "and a battered city easier than a whole one");
+            city.Life = city.MaxLife;
+            Check(Game.StructureHitChance(new Sapper(), city) == 0 && Game.StructureHitChance(new Transport(), city) == 0, "an unarmed unit cannot hit at all");
+
+            Check(Game.StructureDamage(1, new Tank()) == 3 && Game.StructureDamage(100, new Tank()) == 7
+                  && Game.StructureDamage(1, new Artillery()) == 5 && Game.StructureDamage(100, new Artillery()) == 11
+                  && Game.StructureDamage(100, new Battleship()) == 14 && Game.StructureDamage(1, new Army()) == 1 && Game.StructureDamage(100, new Army()) == 1,
+                "a hit does 0.6 to 1.4 times the attacker's Power: a Tank 3 to 7, Artillery 5 to 11, a Battleship up to 14, an Army 1");
+
+            // Fought for real
+            const int attacks = 6000;
+            var enemyTank = Place(game, new Tank(), 1, 14, 4);
+            int hits = 0, least = int.MaxValue, most = 0;
+            long total = 0;
+            for (int i = 0; i < attacks; i++)
+            {
+                city.Life = city.MaxLife;
+                int dealt = city.MaxLife - (game.AttackStructure(enemyTank, city).DamageDealt > 0 ? city.Life : city.MaxLife);
+                if (dealt > 0) { hits++; total += dealt; least = Math.Min(least, dealt); most = Math.Max(most, dealt); }
+            }
+            double rate = hits / (double)attacks, each = total / (double)Math.Max(1, hits);
+            city.Life = city.MaxLife;   // the last attack may have landed; the odds wanted are for a whole city
+            var (predicted, average, top) = game.EstimateStructureAttack(enemyTank, city);
+            // 6000 trials at 45% vary by about 0.6 of a point (one standard deviation); 0.035 is over five of those
+            Check(Math.Abs(rate - tankOnCity) < 0.035 && least == 3 && most == 7 && Math.Abs(each - average) < 0.15 && predicted == tankOnCity && top == 7,
+                $"{attacks} tank attacks on a full city: {rate:P1} landed (rule {tankOnCity:P0}), for {least} to {most}, {each:0.0} on average; the odds shown before an attack say the same");
+            Check(rate * each > 1.8, $"which is {rate * each:0.0} life an attack on average (it was about 0.2), enough to bring a city of {city.MaxLife} down");
+
+            // The player is told as it goes
+            game.ProductionMessages.Clear();
+            city.Life = city.MaxLife;
+            int rounds = 0;
+            while (city.Life > 0 && rounds < 400) { game.AttackStructure(enemyTank, city); rounds++; }
+            var said = game.ProductionMessages.ToList();
+            Check(said.Count(m => m.Contains("has lost half its defences")) == 1 && said.Count(m => m.Contains("is close to falling")) <= 1
+                  && said.Count(m => m.Contains("has no defences left")) == 1,
+                $"worn down to nothing in {rounds} attacks, the owner is warned at half, at a quarter and at none, once each");
+            int order = said.FindIndex(m => m.Contains("half its defences")), last = said.FindIndex(m => m.Contains("no defences left"));
+            Check(order >= 0 && last > order, "in that order");
+
+            game.ProductionMessages.Clear();
+            Structure theirs = game.Players[1].Structures[0];
+            var myTank = Place(game, new Tank(), 0, 27, 6);
+            while (theirs.Life > 0) game.AttackStructure(myTank, theirs);
+            Check(game.ProductionMessages.Count == 0, "a computer player's city falling says nothing to the human by this route");
+        }
+
         private static void BuildingSapperStandsSentry()
         {
             Game game = TwoIslands();
@@ -2382,8 +2457,17 @@ namespace EmpireGame
                 CommanderName = "Tester", MapType = MapType.Continents, MapSize = 50, NumberOfOpponents = 2,
                 InitialTileSize = 16, Seed = 2026, Difficulty = Difficulty.Hard, StartingGold = 40
             };
+            // The AI builds, moves and queues things for 40 rounds: a real game in progress.
+            // The human seat is idle through them, and fights are not seeded, so now and then
+            // the human's city is taken before the 40 are up. This test is about saving, not
+            // about that; it needs the city, so it plays the opening again until it has one.
             Game game = Generated(settings);
-            PlayRounds(game, 40);   // the AI builds, moves and queues things; a real game in progress
+            PlayRounds(game, 40);
+            for (int again = 0; again < 12 && !game.Players[0].Structures.OfType<City>().Any(); again++)
+            {
+                game = Generated(settings);
+                PlayRounds(game, 40);
+            }
 
             // Then one of everything the AI may not have got round to, on the human's side
             var land = new List<TilePosition>();
