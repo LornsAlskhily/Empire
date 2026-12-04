@@ -165,7 +165,6 @@
                          PreviewMouseUp="MapScrollViewer_PreviewMouseUp"
                          ScrollChanged="MapScrollViewer_ScrollChanged">
                 <Canvas x:Name="MapCanvas" Background="{StaticResource BgBrush}"
-                       MouseLeftButtonDown="MapCanvas_MouseLeftButtonDown"
                        MouseRightButtonDown="MapCanvas_MouseRightButtonDown"
                        MouseMove="MapCanvas_MouseMove"
                        MouseLeave="MapCanvas_MouseLeave"/>

@@ -37,6 +37,7 @@ namespace EmpireGame
 
             SaveCombatWindow(Path.Combine(folder, "combat_window.png"));
             SaveIconSheet(Path.Combine(folder, "icons.png"));
+            SaveStartForm(Path.Combine(folder, "start_form.png"));
             SaveMainWindow(Path.Combine(folder, "window_structure.png"), showStructure: true);
             SaveMainWindow(Path.Combine(folder, "window_unit.png"), showStructure: false);
             SaveMainWindow(Path.Combine(folder, "window_bombsight.png"), showStructure: false, bombSight: true);
@@ -99,6 +100,28 @@ namespace EmpireGame
                     }
 
             File.WriteAllText(Path.Combine(folder, "starts.txt"), report.ToString());
+        }
+
+        // The Start Game dialog laid out off-screen at the size of its client area: the
+        // window is 500 wide, and the frame takes about 16 of that. Its button row was once
+        // wider than the room it had, which nothing but a look at the form would show.
+        private static void SaveStartForm(string path)
+        {
+            var window = new StartGameForm();
+            var root = (System.Windows.FrameworkElement)window.Content;
+            var size = new System.Windows.Size(window.Width - 16, window.Height - 39);
+            root.Measure(size);
+            root.Arrange(new System.Windows.Rect(size));
+            root.UpdateLayout();
+
+            var target = new RenderTargetBitmap((int)size.Width, (int)size.Height, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+            var backdrop = new System.Windows.Media.DrawingVisual();
+            using (var context = backdrop.RenderOpen())
+                context.DrawRectangle(window.Background, null, new System.Windows.Rect(size));
+            target.Render(backdrop);
+            target.Render(root);
+            Save(target, path);
+            window.Close();
         }
 
         // The combat window laid out off-screen, frozen after the second round of a made-up
