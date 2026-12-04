@@ -22,8 +22,11 @@ public class Game
     /// not saved. A game loaded mid-turn simply has nothing waiting to be read.
     public readonly Queue<NewsEvent> News = new Queue<NewsEvent>();
 
-    /// <summary>The turn NewsDesk last ran a quiet-turn item, so they stay rare.</summary>
-    public int LastQuietNewsTurn { get; set; }
+    /// <summary>
+    /// The turn the ticker last had anything on it, real news or fluff. NewsDesk runs an
+    /// item of fluff once NewsDesk.QuietGap turns have passed since.
+    /// </summary>
+    public int LastNewsTurn { get; set; }
 
     public void Report(NewsEvent item)
     {

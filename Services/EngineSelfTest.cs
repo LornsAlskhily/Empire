@@ -56,6 +56,7 @@ namespace EmpireGame
             Section("Upkeep and homes", UpkeepAndHomes);
             Section("The AI lives within its means", AiLivesWithinItsMeans);
             Section("Enterprise News Network", NewsNetwork);
+            Section("ENN commentators", NewsCommentatorsSpeak);
             Section("The Start form remembers its choices", StartFormRemembers);
             Section("Aircraft fly in a straight line", AirPaths);
             Section("Experience, veterans and elites", ExperienceRules);
@@ -1319,23 +1320,49 @@ namespace EmpireGame
             news = Read(game);
             Check(jet.Life <= 0 && news.Any(n => n.Contains("out of fuel")), "an aircraft lost to fuel is reported: " + string.Join(" | ", news));
 
-            // Quiet turns: a canned item now and then, never two close together, never beside real news
+            // Fluff: after three turns with nothing on the ticker, and not before
             game = World();
             game.TurnNumber = 20;
-            news = Read(game);
-            bool one = news.Count == 1 && news[0].StartsWith("ENN");
-            bool noneNext = Read(game).Count == 0;
-            game.TurnNumber = 20 + NewsDesk.QuietGap - 1;
-            bool noneSoon = Read(game).Count == 0;
-            game.TurnNumber = 20 + NewsDesk.QuietGap;
-            bool again = Read(game).Count == 1;
-            Check(one && noneNext && noneSoon && again, $"with nothing to report a canned item runs, then not again for {NewsDesk.QuietGap} turns");
-            game.TurnNumber = 60;
             game.Report(new NewsEvent { Kind = NewsKind.Battle, ActorId = 1, SubjectId = 0, ActorUnit = "Army", SubjectUnit = "Army" });
-            Check(Read(game).Count == 1 && game.LastQuietNewsTurn != 60, "and not on a turn with real news");
-            game.TurnNumber = 3;
-            game.LastQuietNewsTurn = -100;
-            Check(Read(game).Count == 0, "nor in the first turns of a game");
+            bool real = Read(game).Count == 1 && game.LastNewsTurn == 20;
+            var quiet = new List<int>();
+            for (int turn = 21; turn <= 32; turn++)
+            {
+                game.TurnNumber = turn;
+                List<string> items = Read(game);
+                if (items.Count > 0) quiet.Add(turn);
+                if (Read(game).Count != 0) quiet.Add(-turn);   // a second look in the same turn must find nothing
+            }
+            Check(NewsDesk.QuietGap == 3 && real && quiet.SequenceEqual(new[] { 23, 26, 29, 32 }),
+                $"after real news on turn 20, fluff runs once three turns have passed with none, and every three after: turns {string.Join(", ", quiet)}");
+
+            game.TurnNumber = 34;
+            game.Report(new NewsEvent { Kind = NewsKind.Battle, ActorId = 1, SubjectId = 0, ActorUnit = "Army", SubjectUnit = "Army" });
+            news = Read(game);
+            game.TurnNumber = 35;
+            bool heldOff = Read(game).Count == 0;
+            game.TurnNumber = 36;
+            heldOff &= Read(game).Count == 0;
+            game.TurnNumber = 37;
+            Check(news.Count == 1 && heldOff && Read(game).Count == 1, "real news restarts the count: no fluff beside it, nor for three turns after");
+
+            Game fresh = World();
+            var early = new List<int>();
+            for (int turn = 1; turn <= 4; turn++) { fresh.TurnNumber = turn; if (Read(fresh).Count > 0) early.Add(turn); }
+            Check(early.SequenceEqual(new[] { 3 }), "a new game's first three turns are quiet before the first item");
+
+            // The pool
+            int own = NewsDesk.QuietItems.Length, guests = NewsCommentators.QuietLineCount;
+            Check(own >= 30 && own <= 40 && NewsDesk.QuietItems.Distinct().Count() == own && NewsDesk.QuietItems.All(i => i.StartsWith("ENN")),
+                $"the network has {own} items of fluff of its own, all different, and the commentators {guests} more");
+            var run = new List<string>();
+            for (int i = 0; i < 400; i++) run.Add(NewsDesk.Fluff(random));
+            bool spaced = true;
+            for (int i = 0; i < run.Count; i++)
+                for (int back = 1; back <= 20 && i - back >= 0; back++)
+                    spaced &= run[i] != run[i - back];
+            int seen = run.Distinct().Count();
+            Check(spaced && seen >= own + guests - 2, $"an item does not come round again within twenty, and over time they all run ({seen} of {own + guests} in 400)");
         }
 
 
@@ -1391,6 +1418,99 @@ namespace EmpireGame
             Check(fallback.MapSize == 100 && fallback.Opponents >= 1 && fallback.Opponents <= 7 && fallback.MapType >= 0 && fallback.Opponent[0] != null,
                 "choices the form no longer offers leave its own defaults in place");
             File.Delete(path);
+        }
+
+
+        private static void NewsCommentatorsSpeak()
+        {
+            var all = NewsCommentators.All;
+            Check(all.Count == 4 && all.Select(c => c.Name).SequenceEqual(new[] { "Biff Upton", "Carly Feeble", "Albert Sagen and Mindy Curie", "Gen. George Pattoff (Ret.)" }),
+                "ENN has four commentators: " + string.Join("; ", all.Select(c => $"{c.Name}, {c.Title}")));
+
+            var topics = Enum.GetValues(typeof(NewsCommentators.Topic)).Cast<NewsCommentators.Topic>().ToList();
+            var random = new Random(5);
+            Check(topics.All(t => NewsCommentators.Comment(t, random) != null), "somebody has something to say on every kind of story");
+            Check(all.All(c => c.Lines.Count >= 8 && c.Lines.Values.All(lines => lines.Length > 0 && lines.All(l => !string.IsNullOrWhiteSpace(l)))
+                              && c.Lines.ContainsKey(NewsCommentators.Topic.HydrogenBomb) && c.Lines.ContainsKey(NewsCommentators.Topic.QuietTurn)),
+                "each covers at least eight kinds of story, the hydrogen bomb and the quiet turn among them");
+
+            // Each line is credited to the one who said it
+            bool credited = true;
+            foreach (var who in all)
+                foreach (var pair in who.Lines)
+                    foreach (string line in pair.Value)
+                    {
+                        string remark = null;
+                        for (int tries = 0; tries < 400 && (remark == null || !remark.Contains(line)); tries++)
+                            remark = NewsCommentators.Comment(pair.Key, random);
+                        credited &= remark != null && remark.Contains(line) && remark.StartsWith($"ENN {who.Title} {who.Name}");
+                    }
+            Check(credited, "every line they have can come up, and comes up credited to its speaker by name and beat");
+
+            string again = null;
+            bool repeated = false;
+            for (int i = 0; i < 40; i++)
+            {
+                string remark = NewsCommentators.Comment(NewsCommentators.Topic.BattleLost, random);
+                repeated |= remark == again;
+                again = remark;
+            }
+            Check(!repeated, "the same remark is not heard twice running");
+
+            // On air
+            Game World()
+            {
+                var game = new Game(8, 8, 2, 0, 0, 0);
+                game.Players[0].Name = "Commander";
+                game.Players[1].Name = "Napoleon";
+                return game;
+            }
+            bool Spoke(string headline) => all.Any(c => headline.Contains($"ENN {c.Title} {c.Name}"));
+            int Voices(string headline) => all.Count(c => headline.Contains($"ENN {c.Title} {c.Name}"));
+
+            var heard = new HashSet<string>();
+            int withComment = 0, most = 0, bombs = 0, bombsCommented = 0;
+            bool factsKept = true, oneEach = true;
+            for (int turn = 0; turn < 400; turn++)
+            {
+                Game game = World();
+                game.Report(new NewsEvent { Kind = NewsKind.Battle, ActorId = 1, SubjectId = 0, ActorUnit = "Army", SubjectUnit = "Tank" });
+                game.Report(new NewsEvent { Kind = NewsKind.Battle, ActorId = 0, SubjectId = 1, ActorUnit = "Tank", SubjectUnit = "Army" });
+                game.Report(new NewsEvent { Kind = NewsKind.SiegeDeclared, SubjectId = 0, Place = "Carthage" });
+                game.Report(new NewsEvent { Kind = NewsKind.Deficit, SubjectId = 0 });
+                game.Report(new NewsEvent { Kind = NewsKind.AircraftLost, SubjectId = 0, SubjectUnit = "Fighter" });
+                List<string> news = NewsDesk.Compose(game, 0, random);
+                int spoken = news.Count(Spoke);
+                most = Math.Max(most, spoken);
+                withComment += spoken;
+                oneEach &= news.All(n => Voices(n) <= 1);
+                factsKept &= news.Count == 5 && news[0].Contains("the Commander has lost a battle to Napoleon") && news[0].Contains("1 tank lost")
+                             && news.Any(n => n.Contains("Carthage is surrounded"));
+                foreach (string n in news)
+                    foreach (var c in all)
+                        if (n.Contains($"ENN {c.Title} {c.Name}")) heard.Add(c.Name);
+
+                Game blast = World();
+                blast.Report(new NewsEvent { Kind = NewsKind.HydrogenBomb, ActorId = 0, SubjectId = 1, Place = "Paris" });
+                foreach (string n in NewsDesk.Compose(blast, 0, random)) { bombs++; if (Spoke(n)) bombsCommented++; }
+            }
+            Check(factsKept, "a comment is added after the headline, which still says what happened");
+            Check(most == NewsDesk.MostComments && oneEach, $"no more than {NewsDesk.MostComments} commentators are heard in one turn's news, and one to a headline");
+            Check(withComment > 300 && withComment < 800, $"they are heard often but not always ({withComment} comments on 2000 headlines over 400 turns)");
+            Check(heard.Count == 4, "over time all four are heard: " + string.Join(", ", heard.OrderBy(n => n)));
+            Check(bombs == 400 && bombsCommented == 400, "a hydrogen bomb always brings one of them on");
+
+            // Quiet turns
+            int quietVoices = 0, quietFiller = 0;
+            for (int i = 0; i < 400; i++)
+            {
+                Game game = World();
+                game.TurnNumber = 30;
+                List<string> news = NewsDesk.Compose(game, 0, random);
+                if (news.Count == 1 && Spoke(news[0])) quietVoices++; else if (news.Count == 1) quietFiller++;
+            }
+            Check(quietVoices > 50 && quietFiller > 200 && quietVoices + quietFiller == 400,
+                $"a quiet stretch's item is sometimes a commentator's ({quietVoices}) and more often the network's own ({quietFiller})");
         }
 
         private static void BuildingSapperStandsSentry()

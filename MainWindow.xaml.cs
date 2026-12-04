@@ -2565,11 +2565,10 @@ namespace EmpireGame
         // one to read: it drops in, each headline crosses once, and it goes away again.
         private readonly Queue<string> _newsQueue = new Queue<string>();
         private bool _newsPlaying;
-        // A headline that fits is not moved at all: it stands still to be read, which is
-        // easier than chasing it. One too long for the bar stands, then slides left at this
-        // pace until its end is in view, and stands again.
-        private const double NewsPixelsPerSecond = 70;
-        private const double NewsSecondsPerCharacter = 0.055, NewsShortestHold = 3.0;
+        // The pace of the crawl. 150 was too fast to read; about 100 is a comfortable
+        // reading speed for a line of this size. NewsLeftMargin is the text's Canvas.Left.
+        private const double NewsPixelsPerSecond = 100;
+        private const double NewsLeftMargin = 16;
 
         /// <summary>
         /// Collects what has happened since last time, has the news desk write it up, logs
@@ -2613,22 +2612,14 @@ namespace EmpireGame
             NewsText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             double lane = NewsLane.ActualWidth > 0 ? NewsLane.ActualWidth : 900;
             double length = NewsText.DesiredSize.Width;
-            double overhang = Math.Max(0, length + 32 - lane);   // how much does not fit, with a margin either side
-
-            // One timeline for the headline: stand, slide if it must, stand. The text is a
-            // cached bitmap moved by its render transform, so the slide costs no layout.
-            double read = Math.Max(NewsShortestHold, NewsText.Text.Length * NewsSecondsPerCharacter);
-            double before = overhang > 0 ? 1.5 : read, travel = overhang / NewsPixelsPerSecond, after = overhang > 0 ? 2.0 : 0;
-            var show = new System.Windows.Media.Animation.DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromSeconds(before + travel + after) };
-            show.KeyFrames.Add(new System.Windows.Media.Animation.DiscreteDoubleKeyFrame(0, System.Windows.Media.Animation.KeyTime.FromTimeSpan(TimeSpan.Zero)));
-            show.KeyFrames.Add(new System.Windows.Media.Animation.LinearDoubleKeyFrame(0, System.Windows.Media.Animation.KeyTime.FromTimeSpan(TimeSpan.FromSeconds(before))));
-            show.KeyFrames.Add(new System.Windows.Media.Animation.LinearDoubleKeyFrame(-overhang, System.Windows.Media.Animation.KeyTime.FromTimeSpan(TimeSpan.FromSeconds(before + travel))));
-            show.KeyFrames.Add(new System.Windows.Media.Animation.LinearDoubleKeyFrame(-overhang, System.Windows.Media.Animation.KeyTime.FromTimeSpan(TimeSpan.FromSeconds(before + travel + after))));
-            show.Completed += (_, _) => { if (_newsPlaying) PlayNextHeadline(); };
-
-            // A new headline fades in, so one replacing another is seen to change
-            NewsText.BeginAnimation(UIElement.OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(250)));
-            NewsTextShift.BeginAnimation(TranslateTransform.XProperty, show);
+            // The crawl: in from the right edge, across, and out at the left, at one steady
+            // pace. The text is a cached bitmap moved by its render transform, so a frame
+            // costs no layout and the glyphs are not snapped to whole pixels as they go;
+            // moving the element itself (Canvas.Left) did both, and juddered.
+            var crawl = new System.Windows.Media.Animation.DoubleAnimation(lane, -length - NewsLeftMargin,
+                TimeSpan.FromSeconds((lane + length + NewsLeftMargin) / NewsPixelsPerSecond));
+            crawl.Completed += (_, _) => { if (_newsPlaying) PlayNextHeadline(); };
+            NewsTextShift.BeginAnimation(TranslateTransform.XProperty, crawl);
         }
 
         // A click puts the ticker away, with anything still waiting: it is all in the log
