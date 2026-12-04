@@ -36,6 +36,8 @@ public class Tile
         {
             if (Terrain == TerrainType.Ocean || Terrain == TerrainType.CoastalWater)
                 return double.MaxValue; // Can't cross water without bridge
+            if (!LandUnitMayStand(unit))
+                return double.MaxValue; // its own terrain rule: a vehicle and a mountain
         }
         else if (unit is SeaUnit)
         {
@@ -47,18 +49,35 @@ public class Tile
         if (unit is PatrolBoat && Terrain == TerrainType.Ocean)
             return PatrolBoat.DeepWaterMoveCost;
 
-        // Return terrain-based cost
-        return Terrain switch
-        {
-            TerrainType.Plains => 1.0,
-            TerrainType.Land => 1.0,
-            TerrainType.Forest => 1.5,
-            TerrainType.Hills => 2.0,
-            TerrainType.Mountain => 3.0,
-            TerrainType.Ocean => 1.0,
-            TerrainType.CoastalWater => 1.0,
-            _ => 1.0
-        };
+        return TerrainCost;
+    }
+
+    // What the ground itself costs to cross, whoever is crossing
+    private double TerrainCost => Terrain switch
+    {
+        TerrainType.Plains => 1.0,
+        TerrainType.Land => 1.0,
+        TerrainType.Forest => 1.5,
+        TerrainType.Hills => 2.0,
+        TerrainType.Mountain => 3.0,
+        TerrainType.Ocean => 1.0,
+        TerrainType.CoastalWater => 1.0,
+        _ => 1.0
+    };
+
+    /// <summary>
+    /// What it costs a unit to attack an enemy standing on this tile. An attack is paid
+    /// for like a move onto the tile, with one difference: a land unit attacking onto land
+    /// it may not itself enter (a tank and a mountain) pays what the ground costs. It can
+    /// fire up at a mountain position; it cannot drive there, and after a win it stays
+    /// where it was. Without this, keeping vehicles off mountains would also have made
+    /// every unit on a mountain untouchable by them.
+    /// </summary>
+    public double GetAttackCost(Unit unit)
+    {
+        double cost = GetMovementCost(unit);
+        bool water = Terrain == TerrainType.Ocean || Terrain == TerrainType.CoastalWater;
+        return cost == double.MaxValue && unit is LandUnit && !water ? TerrainCost : cost;
     }
     
     // Keep old property for compatibility but mark it
@@ -91,6 +110,15 @@ public class Tile
         Units = new List<Unit>();
     }
     
+    /// <summary>
+    /// The unit's own terrain rule (Unit.CanMoveOn), which is what keeps Tanks, Artillery
+    /// and Anti-Aircraft off mountains. A city, base or mine on the tile waives it: there
+    /// is a road in. Until this was asked here, nothing asked it at all. Every land unit
+    /// could enter any land tile, a mountain cost a tank its whole 3 movement and no
+    /// more, and tanks were deployed from motor pools straight onto mountains.
+    /// </summary>
+    private bool LandUnitMayStand(Unit unit) => Structure != null || unit.CanMoveOn(Terrain);
+
     public bool CanUnitEnter(Unit unit)
     {
         // Satellites can go anywhere (in orbit above terrain)
@@ -105,7 +133,7 @@ public class Tile
             if (HasBridge)
                 return true;
 
-            return Terrain != TerrainType.Ocean && Terrain != TerrainType.CoastalWater;
+            return Terrain != TerrainType.Ocean && Terrain != TerrainType.CoastalWater && LandUnitMayStand(unit);
         }
         else if (unit is SeaUnit)
         {

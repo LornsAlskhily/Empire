@@ -2343,7 +2343,7 @@ namespace EmpireGame
             }
             else if (reach > 1) return;
 
-            if (blocked == null && reach <= 1 && unit.MovementPoints < target.GetMovementCost(unit))
+            if (blocked == null && reach <= 1 && unit.MovementPoints < target.GetAttackCost(unit))
                 blocked = "Not enough movement left to attack";
 
             Game.CombatOdds odds = game.EstimateCombat(unit, enemyUnit, unit.Position);
@@ -4651,7 +4651,7 @@ namespace EmpireGame
                 // Check if unit has enough movement points to attack (melee)
                 if (attackDistance <= 1)
                 {
-                    movementCost = destinationTile.GetMovementCost(unit);
+                    movementCost = destinationTile.GetAttackCost(unit);   // a tank may attack up a mountain it cannot climb
                     if (unit.MovementPoints < movementCost)
                     {
                         AddMessage($"Not enough movement points to attack! Need {movementCost}, have {unit.MovementPoints:F1}", MessageType.Warning);
@@ -4879,6 +4879,12 @@ namespace EmpireGame
 
             // Check movement cost
             movementCost = destinationTile.GetMovementCost(unit);
+            if (movementCost == double.MaxValue)
+            {
+                // Not a matter of movement points: this unit may never enter that ground
+                AddMessage($"A {unit.GetName()} cannot enter {destinationTile.Terrain}.", MessageType.Warning);
+                return;
+            }
             if (unit.MovementPoints < movementCost)
             {
                 AddMessage("Not enough movement points!");

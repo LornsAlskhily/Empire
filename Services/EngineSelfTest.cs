@@ -40,6 +40,7 @@ namespace EmpireGame
             Section("Message log", MessageLogRules);
             Section("Production carries its leftover forward", ProductionCarryOver);
             Section("Each piece moves where its type should", PieceMovement);
+            Section("Vehicles keep off mountains", VehiclesKeepOffMountains);
             Section("Who may attack whom", AttackRules);
             Section("Submarines: diving, air and detection", SubmarineRules);
             Section("Patrol boats in deep water", PatrolBoatDeepWater);
@@ -1579,6 +1580,95 @@ namespace EmpireGame
             Check(NewsDesk.Welcome("Hannibal") == "Welcome Emperor Hannibal, your future is in your hands. This is ENN."
                   && NewsDesk.Welcome("  ").Contains("Emperor Commander"),
                 "ENN's first words in a new game: \"" + NewsDesk.Welcome("Hannibal") + "\"");
+        }
+
+
+        private static void VehiclesKeepOffMountains()
+        {
+            // A ridge of mountains from top to bottom with one pass through it
+            Game Ridge(out TilePosition pass)
+            {
+                Game game = Plain(21, 9);
+                for (int y = 0; y < 9; y++)
+                    if (y != 7) game.Map.GetTile(new TilePosition(10, y)).Terrain = TerrainType.Mountain;
+                pass = new TilePosition(10, 7);
+                return game;
+            }
+            bool Mountain(Game game, TilePosition at) => game.Map.GetTile(at).Terrain == TerrainType.Mountain;
+
+            Game game = Ridge(out TilePosition gap);
+            var peak = new TilePosition(10, 2);
+            foreach (Unit vehicle in new Unit[] { new Tank(), new Artillery(), new AntiAircraft() })
+            {
+                Tile mountain = game.Map.GetTile(peak);
+                Check(!mountain.CanUnitEnter(vehicle) && mountain.GetMovementCost(vehicle) == double.MaxValue,
+                    $"a {vehicle.GetName()} cannot enter a mountain tile, whatever movement it has");
+            }
+            foreach (Unit walker in new Unit[] { new Army(), new Spy(), new Sapper(), new Miner() })
+                Check(game.Map.GetTile(peak).CanUnitEnter(walker) && game.Map.GetTile(peak).GetMovementCost(walker) == 3,
+                    $"a {walker.GetName()} still can, for 3 movement");
+
+            Check(game.Map.GetTile(peak).GetAttackCost(new Tank()) == 3 && game.Map.GetTile(peak).GetAttackCost(new Army()) == 3
+                  && game.Map.GetTile(new TilePosition(3, 3)).GetAttackCost(new Tank()) == 1,
+                "a tank can still attack an enemy on a mountain, for the 3 movement the ground costs");
+            game.Map.GetTile(new TilePosition(0, 0)).Terrain = TerrainType.Ocean;
+            Check(game.Map.GetTile(new TilePosition(0, 0)).GetAttackCost(new Tank()) == double.MaxValue, "attacking out onto water is no easier than it was");
+            game.Map.GetTile(new TilePosition(0, 0)).Terrain = TerrainType.Plains;
+
+            // Routes go round
+            var tank = Place(game, new Tank(), 0, 8, 2);
+            List<TilePosition> route = game.Map.FindPath(tank.Position, new TilePosition(12, 2), tank);
+            Check(route.Count > 0 && !route.Any(p => Mountain(game, p)) && route.Contains(gap),
+                $"a tank's route across the ridge goes through the pass, {route.Count - 1} tiles, and touches no mountain");
+            var army = Place(game, new Army(), 0, 8, 3);
+            List<TilePosition> over = game.Map.FindPath(army.Position, new TilePosition(12, 3), army);
+            Check(over.Count - 1 < route.Count - 1 && over.Any(p => Mountain(game, p)), $"an army's goes straight over it, {over.Count - 1} tiles");
+            Check(game.Map.FindPath(tank.Position, peak, tank).Count == 0, "a tank has no route onto a mountain at all");
+
+            game.AddAutomaticOrder(tank, new TilePosition(12, 2), AutomaticOrderType.MoveTo);
+            bool onMountain = false;
+            for (int round = 0; round < 12 && !tank.Position.Equals(new TilePosition(12, 2)); round++)
+            {
+                RunOrders(game);
+                onMountain |= Mountain(game, tank.Position);
+                game.NextTurn(); game.NextTurn();
+            }
+            Check(tank.Position.Equals(new TilePosition(12, 2)) && !onMountain, "sent across, it arrives without ever standing on one");
+
+            // A route planned before the rule, straight over the top
+            Game old = Ridge(out _);
+            var stale = Place(old, new Tank(), 0, 9, 2);
+            var order = new AutomaticOrder(stale, new TilePosition(11, 2), AutomaticOrderType.MoveTo) { PathIndex = 1 };
+            order.CurrentPath.AddRange(new[] { new TilePosition(9, 2), new TilePosition(10, 2), new TilePosition(11, 2) });
+            old.AddAutomaticOrder(order);
+            bool climbed = false;
+            for (int round = 0; round < 12 && !stale.Position.Equals(new TilePosition(11, 2)); round++)
+            {
+                RunOrders(old);
+                climbed |= Mountain(old, stale.Position);
+                old.NextTurn(); old.NextTurn();
+            }
+            Check(stale.Position.Equals(new TilePosition(11, 2)) && !climbed,
+                "a tank holding an old route over a mountain plans another and still gets there");
+
+            // Placed beside a structure
+            Game walled = Plain(9, 9);
+            var city = AddCity(walled, 0, 4, 4);
+            for (int dx = -1; dx <= 1; dx++)
+                for (int dy = -1; dy <= 1; dy++)
+                    if ((dx != 0 || dy != 0) && !(dx == 1 && dy == 1))
+                        walled.Map.GetTile(new TilePosition(4 + dx, 4 + dy)).Terrain = TerrainType.Mountain;
+            Check(walled.FindAdjacentEmptyTile(city.Position, new Tank()).Equals(new TilePosition(5, 5)),
+                "a tank leaving a city ringed by mountains is put on the one open tile beside it");
+            walled.Map.GetTile(new TilePosition(5, 5)).Terrain = TerrainType.Mountain;
+            Check(walled.FindAdjacentEmptyTile(city.Position, new Tank()).X == -1 && walled.FindAdjacentEmptyTile(city.Position, new Army()).X != -1,
+                "with no open tile it is not put out at all, though an army is");
+
+            // A structure on a mountain has a road in
+            Game high = Plain(9, 9);
+            high.Map.GetTile(new TilePosition(4, 4)).Terrain = TerrainType.Mountain;
+            AddCity(high, 0, 4, 4);
+            Check(high.Map.GetTile(new TilePosition(4, 4)).CanUnitEnter(new Tank()), "a city standing on a mountain can still be entered by a tank");
         }
 
         private static void BuildingSapperStandsSentry()

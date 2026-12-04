@@ -1409,6 +1409,16 @@ public class Game
             var nextTile = Map.GetTile(order.CurrentPath[order.PathIndex]);
             double cost = nextTile.GetMovementCost(order.Unit);
 
+            // A path kept from before can lead over ground the unit may no longer enter (a
+            // route saved when vehicles could climb mountains). No waiting will ever afford
+            // it: forget the path, and the next pass plans another way round.
+            if (cost == double.MaxValue)
+            {
+                order.CurrentPath.Clear();
+                order.PathIndex = 0;
+                return (true, false);
+            }
+
             if (cost <= order.Unit.MovementPoints)
             {
                 // The path is cached across turns and ignores units, so an enemy may have
