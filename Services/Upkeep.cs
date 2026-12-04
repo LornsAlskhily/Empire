@@ -22,11 +22,34 @@ public static class Upkeep
     public const int CityArmySlots = 3, CityMechanizedSlots = 1, BaseArmySlots = 2, BaseMechanizedSlots = 0;
 
     // Per turn, for a unit no structure supports. Fractions build up from turn to turn.
-    public const double ArmyGold = 0.5, MechanizedGold = 1, HeavyGold = 2;
-    public const double MechanizedOil = 0.25, HeavyOil = 0.5;
+    // These began at 0.5 / 1 / 2 gold and 0.25 / 0.5 oil. Played out over whole games
+    // (--playthrough), at those rates every player's gold sat at zero from about round 70
+    // and no city was taken in 400 rounds. At these, with the AI saving a share of its
+    // income and city walls lowered, cities change hands and a human with a large army
+    // still sees the bill reach their income.
+    public const double ArmyGold = 0.2, MechanizedGold = 0.4, HeavyGold = 0.8;
+    public const double MechanizedOil = 0.1, HeavyOil = 0.2;
 
-    /// <summary>Stockpile turns the AI wants in hand before it will build into a deficit.</summary>
-    public const int AiReserveTurns = 30;
+    /// <summary>
+    /// Developer aid only (the playthrough): with this set nothing is charged, so a game
+    /// with upkeep can be compared with the same game without it. Never set in play.
+    /// </summary>
+    internal static bool Suspended;
+
+    /// <summary>
+    /// The AI keeps this share of its gold and oil income back from upkeep, so that it
+    /// saves. Building until upkeep took the whole income left every computer player at
+    /// zero gold for good: nothing to replace a loss with, and never the mass to take a
+    /// city. Played out, no game ended.
+    /// </summary>
+    public const double AiSavingShare = 0.3;
+
+    /// <summary>
+    /// With this many turns of shortfall in hand (after paying for the unit), the AI
+    /// builds past what its income keeps: a war chest is for spending. When the chest is
+    /// gone AiBalanceBooks disbands what can no longer be paid for.
+    /// </summary>
+    public const int AiReserveTurns = 20;
 
     public static UnitClass ClassOf(Unit unit) => ClassOf(unit.GetType());
 
@@ -130,6 +153,7 @@ public static class Upkeep
     public static void Charge(Game game, Player player)
     {
         foreach (Unit unit in player.Units) unit.UnpaidGold = unit.UnpaidOil = false;
+        if (Suspended) { player.InDeficit = false; return; }
 
         Report report = Assess(player);
         bool wasShort = player.InDeficit;
@@ -210,6 +234,7 @@ public static class Upkeep
     /// </summary>
     public static int AiBalanceBooks(Game game, Player player)
     {
+        if (Suspended) return 0;
         Report report = Assess(player);
         foreach (UnitStatus status in report.Units.Where(s => !s.Supported).OrderByDescending(s => s.Gold + s.Oil).ToList())
         {
@@ -247,12 +272,14 @@ public static class Upkeep
 
     /// <summary>
     /// Whether the AI should add a unit of this type at this structure: yes if the
-    /// structure would keep it for nothing, or income still covers the bill with it, or
-    /// what is left after paying to build it is a long reserve. Without this the AI
-    /// builds until its build money is gone and then cannot keep what it built.
+    /// structure would keep it for nothing, or upkeep with it still leaves AiSavingShare
+    /// of income unspent, or there is a war chest of AiReserveTurns of the shortfall to
+    /// spend. Without this the AI builds until its build money is gone and then cannot
+    /// keep what it built.
     /// </summary>
     public static bool AiCanSustain(Game game, Player player, Structure builder, Type type)
     {
+        if (Suspended) return true;
         Report report = Assess(player);
         bool army = ClassOf(type) == UnitClass.Army;
         var (armySlots, mechanizedSlots) = FreeSlots(builder);
@@ -267,9 +294,11 @@ public static class Upkeep
         bool Covers(ResourceType resource, double bill, double extra)
         {
             if (extra <= 0) return true;
-            double net = (income.TryGetValue(resource, out double earned) ? earned * scale : 0) - bill - extra;
+            double earnedNow = income.TryGetValue(resource, out double earned) ? earned * scale : 0;
+            double net = earnedNow - bill - extra;
             double left = player.GetResource(resource) - (price.TryGetValue(resource, out int cost) ? cost : 0);
-            return net >= 0 || left / -net >= AiReserveTurns;
+            if (net >= earnedNow * AiSavingShare) return true;              // still saving its share
+            return left >= AiReserveTurns * Math.Max(1, -net);              // or spending a war chest
         }
         return Covers(ResourceType.Gold, report.Gold, gold) && Covers(ResourceType.Oil, report.Oil, oil);
     }

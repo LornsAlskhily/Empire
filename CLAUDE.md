@@ -143,8 +143,8 @@ help screen and the AI read it). Every unit has a home, `Unit.HomeStructureId`: 
 not `AirUnit.HomeBaseId`, which only says which hangar an aircraft is parked in. A city keeps 3 army-type units
 (Army, Spy, Sapper, Miner) and 1 machine for nothing, a base 2 army-type units, a mine none, a structure under
 full siege none; the dearest machine takes the machine place. Everything else pays each turn, straight after
-income (`Upkeep.Charge` in `ProcessTurnMechanics`): army-type 0.5 gold, a machine 1 gold, a heavy one (Bomber,
-Carrier, Battleship, Submarine, satellites) 2; a machine also burns 0.25 oil (heavy 0.5) **only if it takes oil
+income (`Upkeep.Charge` in `ProcessTurnMechanics`): army-type 0.2 gold, a machine 0.4 gold, a heavy one (Bomber,
+Carrier, Battleship, Submarine, satellites) 0.8; a machine also burns 0.1 oil (heavy 0.2) **only if it takes oil
 to build**, so tanks, guns and patrol boats burn none and a player with no oil well can still move them.
 Fractions are kept as `Player.UpkeepCredit`. A home is looked up among its owner's *current* structures, so a
 captured or destroyed home simply stops supporting; nothing is cleared at the capture sites. When the bill
@@ -153,7 +153,12 @@ costs 1 life (never the last) and no repairs, no oil means 0 movement (an aircra
 instead), and `Player.InDeficit` stops all production. The player is warned one turn ahead. To cut the bill:
 `Game.SetHome` (on or beside a city or base; the Rehome convoy also sets it) or `Game.DisbandUnit`. The AI
 does both on paper at the start of its turn (`Upkeep.AiBalanceBooks`) and will not build what it cannot keep
-(`Upkeep.AiCanSustain`). A save from before homes existed gets them on load (`AssignMissingHomes`).
+(`Upkeep.AiCanSustain`): it keeps `AiSavingShare` (30%) of its income back from upkeep, and builds past that
+only out of a war chest of `AiReserveTurns` (20) turns of the shortfall. **These numbers were set by playing whole
+games (`--playthrough`), and belong together with the city and base wall defence (`City.WallDefense` 50,
+`Base.WallDefense` 35; they were 75 and 50).** At the first rates (0.5 / 1 / 2) with the AI building up to its
+whole income, every player's gold sat at zero from about round 70 and no city fell in 400 rounds; lower rates
+alone raised armies but changed neither. Change one of the three and replay before trusting it. A save from before homes existed gets them on load (`AssignMissingHomes`).
 
 **Enterprise News Network** (`Services/NewsDesk.cs`). The engine records facts with `Game.Report(NewsEvent)`:
 a fight that cost a unit (end of `CalculateCombat`; the combat window sets `Retracted` when the player breaks
@@ -252,6 +257,15 @@ reads it back. The map seed is not kept, on purpose: remembered, every new game 
 never throws; anything missing, damaged or no longer offered leaves the control's own default. A new control on
 the form needs a line in `StartChoices`, `Show` and `CurrentChoices`. Code that must not read or write the
 player's file (the previews, the self-test) uses `new StartGameForm(choices, rememberTo: null)`.
+
+**Playthrough** (`Services/Playthrough.cs`): `Empire.exe --playthrough <folder>` plays whole games without the
+window, the human seat included (by the AI's decision code, plus the hydrogen bomb), and audits the entire game
+state after every player's turn: units, tiles, structures, storage, fuel, orders, stockpiles and message text.
+It writes `playthrough.txt` (each anomaly once, with its first round and count) and a file per game. The last
+two games repeat the first two with `Upkeep.Suspended`, to tell what upkeep changes. It runs the rules, not the
+window: the move, attack and capture code in `MainWindow` is not exercised. Fights are not seeded, so two runs
+differ. An anomaly is a question; check the code before treating it as a defect. Known and benign: a destroyed
+mine stays listed until the round's mechanics remove it; an unrevealed spy shares tiles with enemy units.
 
 **Sapper building**: Sappers construct Bases and Bridges over multiple turns via `Game.ProcessSapperBuilding()` — check here when changing construction rules. Starting either build puts the sapper on sentry (`Sapper.StartBuildingBase` / `StartBuildingBridge`), so Next Unit passes it by and it wakes if an enemy comes into view; waking does not stop the build, and `ResetBuild` (Cancel Build) wakes it. Because Next Unit no longer reaches it, a click on the map must be able to select a building sapper — do not filter it out of the click selection again.
 

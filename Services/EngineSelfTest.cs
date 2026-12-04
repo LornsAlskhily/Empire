@@ -1016,15 +1016,18 @@ namespace EmpireGame
 
             var tank2 = Homed(start, new Tank(), 6, 6, city);
             report = Upkeep.Assess(me);
-            Check(report.For(tank).Supported && report.For(tank2).Gold == 1 && report.For(tank2).Oil == 0,
-                "a second tank pays 1 gold and no oil (a tank takes no oil to build)");
+            Check(report.For(tank).Supported && report.For(tank2).Gold == Upkeep.MechanizedGold && report.For(tank2).Oil == 0,
+                $"a second tank pays {Upkeep.MechanizedGold} gold and no oil (a tank takes no oil to build)");
 
             var fighter = Homed(start, new Fighter(), 7, 5, city);
             var bomber = Homed(start, new Bomber(), 7, 6, city);
             report = Upkeep.Assess(me);
-            Check(report.For(fighter).Gold == 1 && report.For(fighter).Oil == 0.25, "a fighter pays 1 gold and 0.25 oil");
-            Check(report.For(bomber).Supported && !report.For(tank).Supported && Upkeep.CostOf(typeof(Bomber)) == (2, 0.5),
-                "the city's one machine place goes to the dearest to keep: the bomber (2 gold, 0.5 oil) takes it from the tank");
+            Check(report.For(fighter).Gold == Upkeep.MechanizedGold && report.For(fighter).Oil == Upkeep.MechanizedOil,
+                $"a fighter pays {Upkeep.MechanizedGold} gold and {Upkeep.MechanizedOil} oil");
+            Check(report.For(bomber).Supported && !report.For(tank).Supported && Upkeep.CostOf(typeof(Bomber)) == (Upkeep.HeavyGold, Upkeep.HeavyOil),
+                $"the city's one machine place goes to the dearest to keep: the bomber ({Upkeep.HeavyGold} gold, {Upkeep.HeavyOil} oil) takes it from the tank");
+            Check(Upkeep.ArmyGold < Upkeep.MechanizedGold && Upkeep.MechanizedGold < Upkeep.HeavyGold && Upkeep.MechanizedOil < Upkeep.HeavyOil,
+                "foot units cost least to keep, heavy machines most");
             Check(report.Used[city] == (Upkeep.CityArmySlots, Upkeep.CityMechanizedSlots), "the city reports 3 of 3 armies and 1 of 1 machines kept");
 
             // A base, a mine-built miner, a lost home, a siege
@@ -1065,35 +1068,38 @@ namespace EmpireGame
 
             // Paying, turn by turn
             var (pay, payer, bank) = World();
+            int perGold = (int)Math.Round(1 / Upkeep.ArmyGold);    // how many unsupported armies one gold a turn keeps
             for (int i = 0; i < 3; i++) Homed(pay, new Army(), 3 + i, 3, bank);
-            Homed(pay, new Army(), 3, 7, bank);
-            Homed(pay, new Army(), 4, 7, bank);                    // two unsupported armies: 1 gold a turn
+            for (int i = 0; i < perGold; i++) Homed(pay, new Army(), 3 + i, 7, bank);
             payer.Gold = 10;
             Round(pay);
-            Check(payer.Gold == 10 + 3 - 1, $"two unsupported armies cost exactly 1 gold a turn (10 + 3 income - 1 = {payer.Gold})");
+            Check(payer.Gold == 10 + 3 - 1, $"{perGold} unsupported armies cost exactly 1 gold a turn (10 + 3 income - 1 = {payer.Gold})");
 
             var (half, halfPayer, halfBank) = World();
             for (int i = 0; i < 4; i++) Homed(half, new Army(), 3 + i, 3, halfBank);   // one unsupported
             halfPayer.Gold = 10;
             Round(half);
             int afterOne = halfPayer.Gold;
-            Round(half);
-            Check(afterOne == 12 && halfPayer.Gold == 15, $"one costs 1 gold every two turns (10, +3 a turn): {afterOne} then {halfPayer.Gold}");
+            for (int i = 1; i < perGold; i++) Round(half);
+            Check(afterOne == 12 && halfPayer.Gold == 10 + 3 * perGold - 1,
+                $"one costs 1 gold every {perGold} turns, taken at the start (10, +3 a turn): {afterOne} after one, {halfPayer.Gold} after {perGold}");
 
             // Out of gold
             var (broke, poor, town) = World();
-            var tanks = Enumerable.Range(0, 8).Select(i => Homed(broke, new Tank(), 10 + i, 2, null)).ToList();
+            const int horde = 30;                                   // far more than a city's 3 gold can keep
+            var tanks = Enumerable.Range(0, horde).Select(i => Homed(broke, new Tank(), 8 + i % 15, 1 + i / 15, null)).ToList();
             foreach (Tank t in tanks) t.MaxLife = t.Life = 3;
             town.ProductionQueue.Enqueue(new UnitProductionOrder(typeof(Army), "Army"));
             poor.Gold = 0;
             Round(broke);
+            int affordable = (int)Math.Floor(3 / Upkeep.MechanizedGold + 1e-9), short_ = horde - affordable;
             int unpaid = tanks.Count(t => t.UnpaidGold), hurt = tanks.Count(t => t.Life == 2);
-            Check(poor.InDeficit && poor.Gold == 0 && unpaid == 5 && hurt == 5,
-                $"8 homeless tanks on 3 gold of income: 3 are paid, {unpaid} go unpaid and each loses 1 life ({hurt} hurt)");
+            Check(poor.InDeficit && poor.Gold == 0 && unpaid == short_ && hurt == short_,
+                $"{horde} homeless tanks on 3 gold of income: {affordable} are paid, {unpaid} go unpaid and each loses 1 life ({hurt} hurt)");
             Check(town.CurrentProductionProgress == 0, "nothing is built while upkeep goes unpaid");
             int warnings = broke.ProductionMessages.Count(m => m.Contains("Upkeep cannot be paid"));
             for (int i = 0; i < 4; i++) Round(broke);
-            Check(tanks.All(t => t.Life >= 1) && tanks.Count(t => t.Life == 1) == 5,
+            Check(tanks.All(t => t.Life >= 1) && tanks.Count(t => t.Life == 1) == short_,
                 "an unpaid unit is worn down to 1 life and no further");
             Check(warnings == 1 && broke.ProductionMessages.Count(m => m.Contains("Upkeep cannot be paid")) == 1, "the player is told once, when the deficit begins");
 
@@ -1118,9 +1124,9 @@ namespace EmpireGame
 
             // The warning the turn before
             var (tight, saver, vault) = World();
-            for (int i = 0; i < 8; i++) Homed(tight, new Tank(), 10 + i, 2, null);
-            saver.Gold = 6;
-            Round(tight);     // 6 + 3 - 8 = 1: paid, but next turn cannot be
+            for (int i = 0; i < horde; i++) Homed(tight, new Tank(), 8 + i % 15, 1 + i / 15, null);
+            saver.Gold = (int)Math.Ceiling(horde * Upkeep.MechanizedGold) - 3;
+            Round(tight);     // just enough with this turn's income: paid, but next turn cannot be
             bool warned = tight.ProductionMessages.Any(m => m.Contains("will outrun"));
             Round(tight);
             Check(warned && !saver.UpkeepWarned && saver.InDeficit && tight.ProductionMessages.Count(m => m.Contains("will outrun")) == 1,
@@ -1147,7 +1153,21 @@ namespace EmpireGame
             Player rival = lean.Players[1];
             Structure rivalCity = rival.Structures[0];
             Check(Upkeep.AiCanSustain(lean, rival, rivalCity, typeof(Army)), "an AI city with free places builds an army");
-            for (int i = 0; i < 20; i++) { var extra = Place(lean, new Army(), 1, 30 + i % 6, 8 + i / 6); extra.HomeStructureId = rivalCity.StructureId; }
+            // It keeps a share of its income back: with places full, it adds armies only while
+            // upkeep leaves AiSavingShare of its 3 gold unspent
+            for (int i = 0; i < Upkeep.CityArmySlots; i++) Place(lean, new Army(), 1, 20 + i, 7).HomeStructureId = rivalCity.StructureId;
+            rival.Gold = 3;   // enough to build one, no war chest
+            int added = 0;
+            while (added < 100 && Upkeep.AiCanSustain(lean, rival, rivalCity, typeof(Army)))
+            {
+                Place(lean, new Army(), 1, 20 + added % 18, 8).HomeStructureId = rivalCity.StructureId;
+                added++;
+            }
+            double spent = Upkeep.Assess(rival).Gold;
+            Check(added > 0 && spent <= 3 * (1 - Upkeep.AiSavingShare) + 1e-9 && spent + Upkeep.ArmyGold > 3 * (1 - Upkeep.AiSavingShare) + 1e-9,
+                $"an AI with no war chest stops adding armies when upkeep reaches {1 - Upkeep.AiSavingShare:P0} of its income ({added} extra, {spent:0.#} of 3 gold)");
+
+            for (int i = 0; i < 60; i++) { var extra = Place(lean, new Army(), 1, 20 + i % 18, 8 + i / 18); extra.HomeStructureId = rivalCity.StructureId; }
             Place(lean, new Tank(), 1, 36, 8).HomeStructureId = rivalCity.StructureId;   // its one machine place is taken
             rival.Gold = 5;
             Check(!Upkeep.AiCanSustain(lean, rival, rivalCity, typeof(Tank)), "an AI already paying more than it earns, with no reserve, does not add a tank");

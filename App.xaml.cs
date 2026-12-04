@@ -16,7 +16,8 @@ namespace Empire
             //   --render-preview  stills of a sample map, the combat window, icons, the main window
             //   --measure-starts  how far apart players start, over many generated maps
             //   --self-test       engine rule checks; exit code 0 only if all pass
-            foreach (string name in new[] { "--render-preview", "--measure-starts", "--self-test" })
+            //   --playthrough     whole games played without the window, audited every turn
+            foreach (string name in new[] { "--render-preview", "--measure-starts", "--self-test", "--playthrough" })
             {
                 int flag = System.Array.IndexOf(e.Args, name);
                 if (flag < 0 || flag + 1 >= e.Args.Length)
@@ -30,6 +31,7 @@ namespace Empire
                 {
                     if (name == "--render-preview") EmpireGame.RenderPreview.Run(folder);
                     else if (name == "--measure-starts") EmpireGame.RenderPreview.MeasureStarts(folder);
+                    else if (name == "--playthrough") EmpireGame.Playthrough.Run(folder);
                     else if (!EmpireGame.EngineSelfTest.Run(folder)) exitCode = 2;
                 }
                 catch (System.Exception ex)
