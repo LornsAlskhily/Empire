@@ -177,6 +177,24 @@
                 <StackPanel x:Name="TileHintContent" Orientation="Horizontal"/>
             </Border>
 
+            <!-- Enterprise News Network: drops over the top of the map when there is news,
+                 scrolls the headline across once, and goes away. Not shown otherwise. -->
+            <Border x:Name="NewsBar" Grid.Row="1" Visibility="Collapsed" VerticalAlignment="Top" Height="30" Panel.ZIndex="50"
+                    Background="#F20D1320" BorderBrush="#C0392B" BorderThickness="0,0,0,2" Cursor="Hand" ClipToBounds="True"
+                    MouseLeftButtonDown="NewsBar_MouseLeftButtonDown" ToolTip="Click to dismiss. Every headline is also in the message log.">
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="NewsBarShift"/>
+                </Border.RenderTransform>
+                <DockPanel>
+                    <Border DockPanel.Dock="Left" Background="#C0392B" Padding="12,0">
+                        <TextBlock Text="ENN" Foreground="White" FontWeight="Bold" FontSize="13" VerticalAlignment="Center"/>
+                    </Border>
+                    <Canvas x:Name="NewsLane" ClipToBounds="True">
+                        <TextBlock x:Name="NewsText" Foreground="White" FontSize="14" Canvas.Top="5" Canvas.Left="16"/>
+                    </Canvas>
+                </DockPanel>
+            </Border>
+
             <!-- Minimap: the whole map at a glance, a box for what is on screen, click or drag to go there -->
             <Border x:Name="MinimapPanel" Grid.Row="1" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,28,28"
                     Background="#E6101826" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1" CornerRadius="6" Padding="4">
@@ -315,6 +333,15 @@
                         </StackPanel>
                         <TextBlock x:Name="RouteHoldText" Visibility="Collapsed" Foreground="Orange" FontSize="11" TextWrapping="Wrap"
                                    TextAlignment="Center" HorizontalAlignment="Center" Margin="0,0,0,5"/>
+
+                        <!-- Upkeep: the unit's home, whether that home keeps it, and what it costs if not -->
+                        <TextBlock x:Name="UpkeepText" Visibility="Collapsed" Foreground="{StaticResource TextMutedBrush}" FontSize="11" TextWrapping="Wrap"
+                                   TextAlignment="Center" HorizontalAlignment="Center" Margin="0,0,0,4"/>
+                        <StackPanel x:Name="UpkeepActionsPanel" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,5">
+                            <Button x:Name="SetHomeButton" Content="Set home here" FontSize="11" Padding="8,2" Margin="0,0,6,0" Click="SetHomeButton_Click"/>
+                            <Button x:Name="DisbandButton" Content="Disband" FontSize="11" Padding="8,2" Click="DisbandButton_Click"
+                                    ToolTip="Remove this unit for good, and stop paying for it"/>
+                        </StackPanel>
 
                         <!-- Circular Action Control Container -->
                         <Canvas x:Name="CircularControlCanvas" Width="200" Height="200" HorizontalAlignment="Center" Margin="0,10,0,10">
@@ -857,7 +884,8 @@
                             <ProgressBar x:Name="StructureLifeBar" Height="20" Minimum="0" Maximum="100"/>
                             <TextBlock x:Name="StructureLifeText" Text="0/0" Style="{StaticResource BarLabel}"/>
                         </Grid>
-                        <TextBlock x:Name="DefenseBonusText" Text="Defense" Foreground="LightBlue" Margin="0,0,0,10"/>
+                        <TextBlock x:Name="DefenseBonusText" Text="Defense" Foreground="LightBlue" Margin="0,0,0,4"/>
+                        <TextBlock x:Name="SupportText" Visibility="Collapsed" Foreground="{StaticResource TextMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,10"/>
 
                         <!-- Base/City facilities (hidden for mines) -->
                         <StackPanel x:Name="StructureFacilitiesPanel">

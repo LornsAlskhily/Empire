@@ -53,6 +53,10 @@ namespace EmpireGame
             Section("Bombs hit by the size of the target", BombsHitByTargetSize);
             Section("Suicide missions are spotted before take-off", MissionFuelWarnings);
             Section("The hydrogen bomb", HydrogenBombRules);
+            Section("Upkeep and homes", UpkeepAndHomes);
+            Section("The AI lives within its means", AiLivesWithinItsMeans);
+            Section("Enterprise News Network", NewsNetwork);
+            Section("The Start form remembers its choices", StartFormRemembers);
             Section("Aircraft fly in a straight line", AirPaths);
             Section("Experience, veterans and elites", ExperienceRules);
             Section("Supply lines through a tile", SupplyLineInfoOnTiles);
@@ -975,6 +979,420 @@ namespace EmpireGame
             Check(me.HydrogenBombs == 0 && CivicUpgrades.CanBuyHydrogenBomb(me, home, out _), "once it is used the upgrade can be bought again");
         }
 
+
+        private static void UpkeepAndHomes()
+        {
+            // A world with one city each, far apart, and a helper that places a unit with a home
+            (Game game, Player me, City city) World()
+            {
+                Game game = Plain(40, 12);
+                var city = (City)AddCity(game, 0, 5, 5);
+                AddCity(game, 1, 38, 10);
+                return (game, game.Players[0], city);
+            }
+            T Homed<T>(Game game, T unit, int x, int y, Structure home) where T : Unit
+            {
+                Place(game, unit, 0, x, y);
+                unit.HomeStructureId = home?.StructureId ?? -1;
+                return unit;
+            }
+            void Round(Game game) { game.NextTurn(); game.NextTurn(); }
+
+            var (start, me, city) = World();
+            var a1 = Homed(start, new Army(), 4, 5, city);
+            Homed(start, new Army(), 4, 6, city);
+            var tank = Homed(start, new Tank(), 6, 5, city);
+            Upkeep.Report report = Upkeep.Assess(me);
+            Check(report.Gold == 0 && report.Oil == 0 && report.Units.All(s => s.Supported && s.Home == city),
+                "a fresh start (a city, two armies and a tank) costs nothing");
+
+            Homed(start, new Army(), 4, 4, city);
+            Check(Upkeep.Assess(me).Gold == 0, "a third army is still kept by the city");
+            var fourth = Homed(start, new Army(), 5, 4, city);
+            report = Upkeep.Assess(me);
+            Check(report.Gold == Upkeep.ArmyGold && !report.For(fourth).Supported, $"a fourth pays {Upkeep.ArmyGold} gold a turn");
+
+            var tank2 = Homed(start, new Tank(), 6, 6, city);
+            report = Upkeep.Assess(me);
+            Check(report.For(tank).Supported && report.For(tank2).Gold == 1 && report.For(tank2).Oil == 0,
+                "a second tank pays 1 gold and no oil (a tank takes no oil to build)");
+
+            var fighter = Homed(start, new Fighter(), 7, 5, city);
+            var bomber = Homed(start, new Bomber(), 7, 6, city);
+            report = Upkeep.Assess(me);
+            Check(report.For(fighter).Gold == 1 && report.For(fighter).Oil == 0.25, "a fighter pays 1 gold and 0.25 oil");
+            Check(report.For(bomber).Supported && !report.For(tank).Supported && Upkeep.CostOf(typeof(Bomber)) == (2, 0.5),
+                "the city's one machine place goes to the dearest to keep: the bomber (2 gold, 0.5 oil) takes it from the tank");
+            Check(report.Used[city] == (Upkeep.CityArmySlots, Upkeep.CityMechanizedSlots), "the city reports 3 of 3 armies and 1 of 1 machines kept");
+
+            // A base, a mine-built miner, a lost home, a siege
+            var fort = start.CreateStructure(typeof(Base), new TilePosition(12, 5), 0);
+            me.Structures.Add(fort);
+            start.Map.GetTile(fort.Position).Structure = fort;
+            var kept = Homed(start, new Army(), 11, 5, fort);
+            Homed(start, new Army(), 11, 6, fort);
+            var third = Homed(start, new Army(), 13, 5, fort);
+            var gun = Homed(start, new Artillery(), 13, 6, fort);
+            var miner = Homed(start, new Miner(), 20, 5, null);
+            report = Upkeep.Assess(me);
+            Check(report.Used[fort] == (2, 0) && !report.For(third).Supported && !report.For(gun).Supported,
+                "a base keeps two armies and no machine");
+            Check(report.For(miner).Home == null && report.For(miner).Gold == Upkeep.ArmyGold, "a miner built at a mine has no home and pays");
+
+            // Rehoming
+            var mover = Homed(start, new Army(), 11, 4, city);       // homed at the full city, standing by the base
+            start.DisbandUnit(third);
+            Check(start.DisbandUnit(kept) && !me.Units.Contains(kept) && !start.Map.GetTile(new TilePosition(11, 5)).Units.Contains(kept)
+                  && Upkeep.Assess(me).Used[fort] == (1, 0),
+                "a disbanded unit is gone from the map and its place at home is free");
+            bool paysBefore = !Upkeep.Assess(me).For(mover).Supported;
+            bool can = start.CanSetHome(mover, out Structure offered, out _);
+            start.SetHome(mover);
+            Check(paysBefore && can && offered == fort && mover.HomeStructureId == fort.StructureId && Upkeep.Assess(me).For(mover).Supported,
+                "a paying unit that rehomes to a base with a free place is kept for nothing");
+            Check(!start.CanSetHome(miner, out _, out string farReason) && farReason != null, "a unit away from any city or base cannot rehome there");
+
+            fort.IsUnderFullSiege = true;
+            Check(!Upkeep.Assess(me).For(mover).Supported, "a structure under full siege keeps no one");
+            fort.IsUnderFullSiege = false;
+
+            me.Structures.Remove(city); start.Players[1].Structures.Add(city); city.OwnerId = 1;
+            report = Upkeep.Assess(me);
+            Check(report.For(a1).Home == null && !report.For(a1).Supported && report.For(a1).Gold == Upkeep.ArmyGold,
+                "units whose home is captured have no home and pay until rehomed");
+
+            // Paying, turn by turn
+            var (pay, payer, bank) = World();
+            for (int i = 0; i < 3; i++) Homed(pay, new Army(), 3 + i, 3, bank);
+            Homed(pay, new Army(), 3, 7, bank);
+            Homed(pay, new Army(), 4, 7, bank);                    // two unsupported armies: 1 gold a turn
+            payer.Gold = 10;
+            Round(pay);
+            Check(payer.Gold == 10 + 3 - 1, $"two unsupported armies cost exactly 1 gold a turn (10 + 3 income - 1 = {payer.Gold})");
+
+            var (half, halfPayer, halfBank) = World();
+            for (int i = 0; i < 4; i++) Homed(half, new Army(), 3 + i, 3, halfBank);   // one unsupported
+            halfPayer.Gold = 10;
+            Round(half);
+            int afterOne = halfPayer.Gold;
+            Round(half);
+            Check(afterOne == 12 && halfPayer.Gold == 15, $"one costs 1 gold every two turns (10, +3 a turn): {afterOne} then {halfPayer.Gold}");
+
+            // Out of gold
+            var (broke, poor, town) = World();
+            var tanks = Enumerable.Range(0, 8).Select(i => Homed(broke, new Tank(), 10 + i, 2, null)).ToList();
+            foreach (Tank t in tanks) t.MaxLife = t.Life = 3;
+            town.ProductionQueue.Enqueue(new UnitProductionOrder(typeof(Army), "Army"));
+            poor.Gold = 0;
+            Round(broke);
+            int unpaid = tanks.Count(t => t.UnpaidGold), hurt = tanks.Count(t => t.Life == 2);
+            Check(poor.InDeficit && poor.Gold == 0 && unpaid == 5 && hurt == 5,
+                $"8 homeless tanks on 3 gold of income: 3 are paid, {unpaid} go unpaid and each loses 1 life ({hurt} hurt)");
+            Check(town.CurrentProductionProgress == 0, "nothing is built while upkeep goes unpaid");
+            int warnings = broke.ProductionMessages.Count(m => m.Contains("Upkeep cannot be paid"));
+            for (int i = 0; i < 4; i++) Round(broke);
+            Check(tanks.All(t => t.Life >= 1) && tanks.Count(t => t.Life == 1) == 5,
+                "an unpaid unit is worn down to 1 life and no further");
+            Check(warnings == 1 && broke.ProductionMessages.Count(m => m.Contains("Upkeep cannot be paid")) == 1, "the player is told once, when the deficit begins");
+
+            poor.Gold = 200;
+            Round(broke);
+            Check(!poor.InDeficit && tanks.All(t => !t.IsUnpaid) && town.CurrentProductionProgress > 0
+                  && broke.ProductionMessages.Any(m => m.Contains("paid again")),
+                "with the bill met again nobody goes unpaid and production resumes");
+
+            // Out of oil
+            var (dry, driver, port) = World();
+            var ship = Homed(dry, new Destroyer(), 20, 2, null);
+            var jet = Homed(dry, new Fighter(), 21, 2, null);
+            var armour = Homed(dry, new Tank(), 22, 2, null);
+            jet.MaxLife = jet.Life = 2;
+            driver.Gold = 200; driver.Oil = 0;
+            Round(dry);
+            Check(ship.UnpaidOil && ship.MovementPoints == 0, "with no oil a ship cannot move");
+            Check(jet.UnpaidOil && jet.MovementPoints == jet.MaxMovementPoints && jet.Life == 1,
+                "an aircraft in the air keeps its movement and is worn down instead");
+            Check(!armour.IsUnpaid && armour.MovementPoints == armour.MaxMovementPoints, "a tank, which burns no oil, is unaffected");
+
+            // The warning the turn before
+            var (tight, saver, vault) = World();
+            for (int i = 0; i < 8; i++) Homed(tight, new Tank(), 10 + i, 2, null);
+            saver.Gold = 6;
+            Round(tight);     // 6 + 3 - 8 = 1: paid, but next turn cannot be
+            bool warned = tight.ProductionMessages.Any(m => m.Contains("will outrun"));
+            Round(tight);
+            Check(warned && !saver.UpkeepWarned && saver.InDeficit && tight.ProductionMessages.Count(m => m.Contains("will outrun")) == 1,
+                "the turn before the stockpile runs out the player is warned, once");
+
+            // Homes for a game saved before there were any
+            var (old, veteran, capital) = World();
+            var far = old.CreateStructure(typeof(Base), new TilePosition(30, 5), 0);
+            veteran.Structures.Add(far);
+            var nearCapital = Place(old, new Army(), 0, 6, 6);
+            var nearBase = Place(old, new Army(), 0, 29, 6);
+            var parked = new Tank { UnitId = old.NextUnitId(), OwnerId = 0, Position = new TilePosition(-1, -1) };
+            veteran.Units.Add(parked);
+            ((Base)far).MotorPool.Add(parked);
+            Upkeep.AssignMissingHomes(old);
+            Check(nearCapital.HomeStructureId == capital.StructureId && nearBase.HomeStructureId == far.StructureId && parked.HomeStructureId == far.StructureId,
+                "a save from before homes existed gives each unit the structure it is stored in, or its nearest");
+            nearBase.HomeStructureId = capital.StructureId;
+            Upkeep.AssignMissingHomes(old);
+            Check(nearBase.HomeStructureId == capital.StructureId, "and a game that already has homes is left alone");
+
+            // The AI does not build what it cannot keep
+            var (lean, _, _) = World();
+            Player rival = lean.Players[1];
+            Structure rivalCity = rival.Structures[0];
+            Check(Upkeep.AiCanSustain(lean, rival, rivalCity, typeof(Army)), "an AI city with free places builds an army");
+            for (int i = 0; i < 20; i++) { var extra = Place(lean, new Army(), 1, 30 + i % 6, 8 + i / 6); extra.HomeStructureId = rivalCity.StructureId; }
+            Place(lean, new Tank(), 1, 36, 8).HomeStructureId = rivalCity.StructureId;   // its one machine place is taken
+            rival.Gold = 5;
+            Check(!Upkeep.AiCanSustain(lean, rival, rivalCity, typeof(Tank)), "an AI already paying more than it earns, with no reserve, does not add a tank");
+            rival.Gold = 1000;
+            Check(Upkeep.AiCanSustain(lean, rival, rivalCity, typeof(Tank)), "with a long reserve it does");
+
+            // ...and sheds what it cannot pay for
+            rival.Gold = 0;
+            var outpost = lean.CreateStructure(typeof(Base), new TilePosition(30, 3), 1);
+            rival.Structures.Add(outpost);
+            int before = rival.Units.Count;
+            int gone = Upkeep.AiBalanceBooks(lean, rival);
+            Upkeep.Report books = Upkeep.Assess(rival);
+            Check(books.Used[outpost] == (2, 0), "an AI short of money first rehomes paying units to a base with places free");
+            Check(gone > 0 && rival.Units.Count == before - gone && Upkeep.TurnsUntilShort(lean, rival) > 1,
+                $"then disbands until it can pay next turn's bill ({gone} of {before} units, bill now {books.Gold:0.#} on 4 income)");
+        }
+
+        private static void AiLivesWithinItsMeans()
+        {
+            var settings = new GameSettings { MapType = MapType.Continents, MapSize = 50, NumberOfOpponents = 3, InitialTileSize = 16, Seed = 4711 };
+            Game game = Generated(settings);
+            Check(game.Players.All(p => p.Units.Count > 0 && p.Units.All(u => u.HomeStructureId == p.Structures[0].StructureId) && Upkeep.Assess(p).Gold == 0),
+                "in a generated game every player's starting units are homed at their city and cost nothing");
+
+            int deficitTurns = 0, aiTurns = 0;
+            for (int round = 0; round < 60; round++)
+            {
+                PlayRounds(game, 1);
+                foreach (Player p in game.Players.Where(p => p.IsAI && p.Structures.Count > 0))
+                {
+                    aiTurns++;
+                    if (p.InDeficit) deficitTurns++;
+                }
+            }
+            var standing = game.Players.Where(p => p.IsAI && p.Structures.Count > 0).ToList();
+            string state = string.Join("; ", standing.Select(p => $"{p.Name}: {p.Units.Count} units, {p.Gold} gold, bill {Upkeep.Assess(p).Gold:0.#}"));
+            Check(standing.Count > 0 && deficitTurns <= aiTurns / 10 && standing.All(p => !p.InDeficit),
+                $"after 60 rounds the AI players still build and are not stuck in deficit ({deficitTurns} of {aiTurns} AI turns short). {state}");
+            Check(standing.Any(p => p.Units.Count > 4), "and they have grown beyond their starting force");
+        }
+
+
+        private static void NewsNetwork()
+        {
+            Game World()
+            {
+                var game = new Game(24, 8, 3, 0, 0, 0);
+                for (int x = 0; x < 24; x++)
+                    for (int y = 0; y < 8; y++)
+                        game.Map.GetTile(new TilePosition(x, y)).Terrain = TerrainType.Plains;
+                game.Players[0].Name = "Commander";
+                game.Players[1].Name = "Napoleon";
+                game.Players[2].Name = "Caesar";
+                return game;
+            }
+            var random = new Random(11);
+            List<string> Read(Game game) => NewsDesk.Compose(game, 0, random);
+
+            // A battle lost, with the winner promoted
+            Game game = World();
+            game.Report(new NewsEvent { Kind = NewsKind.Battle, ActorId = 1, SubjectId = 0, ActorUnit = "Army", SubjectUnit = "Tank", Promotion = "Elite" });
+            List<string> news = Read(game);
+            Check(news.Count == 1 && news[0].Contains("the Commander has lost a battle to Napoleon") && news[0].Contains("1 tank lost")
+                  && news[0].Contains("Napoleon's army was promoted to Elite"),
+                $"a lost battle makes one headline naming loser, winner, the unit lost and the promotion: \"{(news.Count > 0 ? news[0] : "")}\"");
+            Check(game.News.Count == 0 && Read(game).Count == 0, "and it is read once");
+
+            // The same from a real fight
+            CombatResult fight = null;
+            Battleship ship = null;
+            for (int attempt = 0; attempt < 50 && (fight == null || !fight.AttackerWon); attempt++)
+            {
+                game = World();
+                ship = Place(game, new Battleship(), 0, 3, 3);
+                var prey = Place(game, new Sapper(), 1, 4, 3);
+                prey.Life = 1;
+                fight = game.CalculateCombat(ship, prey, ship.Position);
+            }
+            news = Read(game);
+            Check(fight.AttackerWon && fight.News != null && news.Count == 1 && news[0].Contains("the Commander has won a battle against Napoleon")
+                  && news[0].Contains("1 sapper lost"),
+                $"a fight the engine resolves reports itself: \"{(news.Count > 0 ? news[0] : "")}\"");
+
+            game = World();
+            var loser = Place(game, new Sapper(), 1, 4, 3);
+            loser.Life = 1;
+            CombatResult broken = null;
+            for (int attempt = 0; attempt < 50 && (broken == null || !broken.AttackerWon); attempt++)
+            {
+                loser.Life = 1;
+                game.News.Clear();
+                broken = game.CalculateCombat(Place(game, new Battleship(), 0, 3, 3), loser, new TilePosition(3, 3));
+            }
+            broken.News.Retracted = true;   // what the combat window does when the player breaks off
+            Check(Read(game).Count == 0, "a fight the player broke off makes no headline");
+
+            // Several fights between the same two are one story
+            game = World();
+            game.Report(new NewsEvent { Kind = NewsKind.Battle, ActorId = 1, SubjectId = 0, ActorUnit = "Tank", SubjectUnit = "Tank" });
+            game.Report(new NewsEvent { Kind = NewsKind.Battle, ActorId = 1, SubjectId = 0, ActorUnit = "Tank", SubjectUnit = "Army" });
+            game.Report(new NewsEvent { Kind = NewsKind.Battle, ActorId = 1, SubjectId = 0, ActorUnit = "Tank", SubjectUnit = "Tank" });
+            news = Read(game);
+            Check(news.Count == 1 && news[0].Contains("3 battles") && news[0].Contains("2 tanks, 1 army lost"),
+                $"three defeats by the same enemy in a turn are told as one: \"{(news.Count > 0 ? news[0] : "")}\"");
+
+            // Fog of war
+            game = World();
+            game.Report(new NewsEvent { Kind = NewsKind.Battle, ActorId = 1, SubjectId = 2, ActorUnit = "Tank", SubjectUnit = "Army" });
+            Check(Read(game).Count == 0, "a battle between two other powers is not reported");
+
+            // World news, found by comparing with last time
+            game = World();
+            var mine = AddCity(game, 0, 3, 3);
+            var theirs = AddCity(game, 2, 20, 5);
+            theirs.CustomName = "Rome";
+            var doomed = AddCity(game, 1, 12, 2);
+            doomed.CustomName = "Paris";
+            game.GatherNews(0);
+            Check(Read(game).Count == 0, "the first look only takes stock");
+
+            game.Players[2].Structures.Remove(theirs); game.Players[1].Structures.Add(theirs); theirs.OwnerId = 1;
+            game.GatherNews(0);
+            news = Read(game);
+            Check(news.Count == 1 && news[0].Contains("Rome has fallen") && news[0].Contains("Napoleon") && news[0].Contains("Caesar"),
+                $"one power taking another's city is world news: \"{(news.Count > 0 ? news[0] : "")}\"");
+
+            game.Players[1].Structures.Remove(doomed);
+            game.Players[2].HasBeenEliminated = true;
+            game.GatherNews(0);
+            news = Read(game);
+            Check(news.Count == 2 && news.Any(n => n.Contains("Paris is no more")) && news.Any(n => n.Contains("the end of Caesar")),
+                "so are a city destroyed and a power eliminated: " + string.Join(" | ", news));
+            game.GatherNews(0);
+            Check(Read(game).Count == 0, "none of it is reported twice");
+
+            // The human's own troubles
+            mine.CustomName = "Carthage";
+            mine.IsUnderFullSiege = true;
+            game.Players[0].InDeficit = true;
+            game.GatherNews(0);
+            news = Read(game);
+            Check(news.Count == 2 && news.Any(n => n.Contains("Carthage is surrounded")) && news.Any(n => n.Contains("treasury is empty")),
+                "a siege of the player's city and an empty treasury are reported: " + string.Join(" | ", news));
+            mine.IsUnderFullSiege = false;
+            game.Players[0].InDeficit = false;
+            game.GatherNews(0);
+            news = Read(game);
+            Check(news.Count == 2 && news.Any(n => n.Contains("siege of Carthage has been lifted")) && news.Any(n => n.Contains("paying the troops again")),
+                "and so is the end of each");
+
+            // A hydrogen bomb, through the engine
+            game = World();
+            AddCity(game, 0, 2, 3);
+            var target = AddCity(game, 1, 20, 3);
+            target.CustomName = "Paris";
+            var bomber = Place(game, new Bomber(), 0, 19, 3);
+            game.AddAutomaticOrder(new AutomaticOrder(bomber, target.Position, AutomaticOrderType.BombingRun) { HydrogenBomb = true });
+            RunOrders(game);
+            news = Read(game);
+            Check(news.Any(n => n.Contains("hydrogen bomb") && n.Contains("Paris") && n.Contains("the Commander")),
+                "a hydrogen bomb is a special bulletin: " + string.Join(" | ", news));
+
+            // An aircraft out of fuel
+            game = World();
+            AddCity(game, 0, 2, 3);
+            AddCity(game, 1, 20, 3);
+            var jet = Place(game, new Fighter(), 0, 10, 3);
+            jet.Fuel = 1;
+            game.NextTurn(); game.NextTurn(); game.NextTurn();
+            news = Read(game);
+            Check(jet.Life <= 0 && news.Any(n => n.Contains("out of fuel")), "an aircraft lost to fuel is reported: " + string.Join(" | ", news));
+
+            // Quiet turns: a canned item now and then, never two close together, never beside real news
+            game = World();
+            game.TurnNumber = 20;
+            news = Read(game);
+            bool one = news.Count == 1 && news[0].StartsWith("ENN");
+            bool noneNext = Read(game).Count == 0;
+            game.TurnNumber = 20 + NewsDesk.QuietGap - 1;
+            bool noneSoon = Read(game).Count == 0;
+            game.TurnNumber = 20 + NewsDesk.QuietGap;
+            bool again = Read(game).Count == 1;
+            Check(one && noneNext && noneSoon && again, $"with nothing to report a canned item runs, then not again for {NewsDesk.QuietGap} turns");
+            game.TurnNumber = 60;
+            game.Report(new NewsEvent { Kind = NewsKind.Battle, ActorId = 1, SubjectId = 0, ActorUnit = "Army", SubjectUnit = "Army" });
+            Check(Read(game).Count == 1 && game.LastQuietNewsTurn != 60, "and not on a turn with real news");
+            game.TurnNumber = 3;
+            game.LastQuietNewsTurn = -100;
+            Check(Read(game).Count == 0, "nor in the first turns of a game");
+        }
+
+
+        private static void StartFormRemembers()
+        {
+            string path = Path.Combine(outputFolder, "start-choices-test.json");
+            if (File.Exists(path)) File.Delete(path);
+
+            var plain = StartChoices.Load(path);
+            Check(plain.CommanderName == "Commander" && plain.MapSize == 100 && plain.Opponents == 3 && plain.StartingGold == 10,
+                "with no file the form's defaults are used");
+
+            var personalities = AIPersonality.LoadPersonalities();
+            string second = personalities[1].Name, last = personalities[personalities.Count - 1].Name;
+            var chosen = new StartChoices
+            {
+                CommanderName = "Hannibal", MapType = (int)MapType.Pangea, MapSize = 50, Opponents = 2,
+                Difficulty = (int)Difficulty.Hard, Resources = (int)ResourceAbundance.Scarce,
+                StartingGold = 25, StartingSteel = 4, StartingOil = 2, TileSize = 16, AnimationDelay = 300,
+                Opponent = new List<string> { last, second }
+            };
+            Check(chosen.Save(path) && File.Exists(path), "the choices are written to their file");
+            StartChoices back = StartChoices.Load(path);
+            Check(back.ToJson() == chosen.ToJson() && back.CommanderName == "Hannibal" && back.Opponent.SequenceEqual(new[] { last, second }),
+                "and read back the same");
+
+            // Through the real form: shown, then read out of the controls again
+            var form = new StartGameForm(back, rememberTo: null);
+            StartChoices shown = form.CurrentChoices();
+            form.Close();
+            Check(shown.CommanderName == "Hannibal" && shown.MapType == (int)MapType.Pangea && shown.MapSize == 50 && shown.Opponents == 2
+                  && shown.Difficulty == (int)Difficulty.Hard && shown.Resources == (int)ResourceAbundance.Scarce
+                  && shown.StartingGold == 25 && shown.StartingSteel == 4 && shown.StartingOil == 2 && shown.TileSize == 16,
+                $"the Start form opens showing them: {shown.CommanderName}, map type {shown.MapType}, size {shown.MapSize}, {shown.Opponents} opponents, gold {shown.StartingGold}");
+            Check(shown.Opponent[0] == last && shown.Opponent[1] == second, $"including which opponent is in which place ({shown.Opponent[0]}, {shown.Opponent[1]})");
+
+            // From the settings a started game carries
+            var settings = new GameSettings { CommanderName = "Scipio", MapSize = 75, NumberOfOpponents = 4, Seed = 99 };
+            Check(StartChoices.From(settings).CommanderName == "Scipio" && StartChoices.From(settings).MapSize == 75
+                  && !StartChoices.From(settings).ToJson().Contains("99"),
+                "a game's settings can be remembered, and the map seed is not among them");
+
+            // A file that cannot be trusted
+            File.WriteAllText(path, "{ this is not json");
+            Check(StartChoices.Load(path).CommanderName == "Commander", "a damaged file gives the defaults and no error");
+            File.WriteAllText(path, "{ \"commanderName\": \"Cato\", \"mapSize\": \"huge\", \"opponents\": 5, \"opponent\": [\"Nobody\", 7] }");
+            StartChoices partial = StartChoices.Load(path);
+            Check(partial.CommanderName == "Cato" && partial.MapSize == 100 && partial.Opponents == 5,
+                "a file with a wrong value keeps what is good and defaults the rest");
+            var odd = new StartGameForm(new StartChoices { MapSize = 12345, Opponents = 40, MapType = 99, Opponent = new List<string> { "Nobody", "Nobody" } }, rememberTo: null);
+            StartChoices fallback = odd.CurrentChoices();
+            odd.Close();
+            Check(fallback.MapSize == 100 && fallback.Opponents >= 1 && fallback.Opponents <= 7 && fallback.MapType >= 0 && fallback.Opponent[0] != null,
+                "choices the form no longer offers leave its own defaults in place");
+            File.Delete(path);
+        }
+
         private static void BuildingSapperStandsSentry()
         {
             Game game = TwoIslands();
@@ -1468,6 +1886,7 @@ namespace EmpireGame
                 // What the window drains at the end of every round
                 game.ProductionMessages.Clear();
                 game.PendingCombatReplays.Clear();
+                game.News.Clear();          // read by the ticker (ShowNews); it is passing news and is not saved
                 game.PendingASATKills.Clear();
                 game.CompletedBases.Clear();
                 game.CompletedBridges.Clear();
@@ -1582,6 +2001,12 @@ namespace EmpireGame
             File.WriteAllText(path, json);
             SaveGame.Loaded loaded = SaveGame.Load(path);
             string after = GraphDump.Of(loaded.Game);
+
+            if (before != after)   // the report line is cut short; the whole of both goes beside it
+            {
+                File.WriteAllText(Path.Combine(outputFolder, "roundtrip_saved.txt"), before);
+                File.WriteAllText(Path.Combine(outputFolder, "roundtrip_loaded.txt"), after);
+            }
 
             int units = game.Players.Sum(p => p.Units.Count), structures = game.Players.Sum(p => p.Structures.Count);
             Check(units > 20 && structures >= 5, $"the game saved is a busy one ({units} units, {structures} structures, file {json.Length / 1024} KB)");

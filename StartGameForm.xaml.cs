@@ -15,8 +15,19 @@ namespace EmpireGame
         public string LoadedFileName { get; private set; }
         private List<ComboBox> aiPersonalityComboBoxes = new List<ComboBox>();
 
-        public StartGameForm()
+        // Where this form's choices are remembered; null for a form that must not touch the
+        // player's file (the previews and the self-test).
+        private readonly string choicesPath;
+
+        /// <summary>The form as the player left it last time (StartChoices), or with the defaults.</summary>
+        public StartGameForm() : this(StartChoices.Load(), StartChoices.DefaultPath)
         {
+        }
+
+        /// <summary>The form showing the given choices, remembered to the given file when a game starts.</summary>
+        internal StartGameForm(StartChoices choices, string rememberTo)
+        {
+            choicesPath = rememberTo;
             InitializeComponent();
 
             // Store references to AI personality combo boxes
@@ -30,6 +41,91 @@ namespace EmpireGame
 
             InitializeAIPersonalitySelectors();
             UpdateAIPersonalityVisibility();
+            Show(choices);
+        }
+
+        private static void SelectIndex(ComboBox combo, int index)
+        {
+            if (index >= 0 && index < combo.Items.Count) combo.SelectedIndex = index;   // otherwise the form's own default stays
+        }
+
+        private static void SelectTag(ComboBox combo, int tag)
+        {
+            foreach (object item in combo.Items)
+                if (item is ComboBoxItem entry && entry.Tag?.ToString() == tag.ToString())
+                {
+                    combo.SelectedItem = entry;
+                    return;
+                }
+        }
+
+        private static int TagOf(ComboBox combo, int fallback) =>
+            combo.SelectedItem is ComboBoxItem entry && int.TryParse(entry.Tag?.ToString(), out int value) ? value : fallback;
+
+        /// <summary>
+        /// Puts remembered choices into the controls. Anything the form does not offer (a
+        /// map size since removed, a personality no longer in the list) is skipped and the
+        /// control keeps its default.
+        /// </summary>
+        private void Show(StartChoices choices)
+        {
+            if (choices == null) return;
+
+            CommanderNameTextBox.Text = choices.CommanderName;
+            SelectIndex(MapTypeCombo, choices.MapType);
+            SelectTag(MapSizeCombo, choices.MapSize);
+            SelectIndex(OpponentsCombo, choices.Opponents - 1);
+            SelectIndex(DifficultyCombo, choices.Difficulty);
+            SelectIndex(ResourcesCombo, choices.Resources);
+            StartingGoldTextBox.Text = choices.StartingGold.ToString();
+            StartingSteelTextBox.Text = choices.StartingSteel.ToString();
+            StartingOilTextBox.Text = choices.StartingOil.ToString();
+            SelectTag(TileSizeCombo, choices.TileSize);
+            SelectTag(AnimationSpeedCombo, choices.AnimationDelay);
+
+            // Opponents by name. A name repeated in the file is taken once: the availability
+            // pass below would otherwise leave two places showing the same personality.
+            var taken = new HashSet<string>();
+            for (int i = 0; i < aiPersonalityComboBoxes.Count && i < choices.Opponent.Count; i++)
+            {
+                string wanted = choices.Opponent[i];
+                if (wanted == null || !taken.Add(wanted)) continue;
+                ComboBox combo = aiPersonalityComboBoxes[i];
+                combo.SelectionChanged -= AIPersonalityCombo_SelectionChanged;
+                foreach (ComboBoxItem item in combo.Items)
+                    if (item.Tag is AIPersonality personality && personality.Name == wanted)
+                    {
+                        combo.SelectedItem = item;
+                        break;
+                    }
+                combo.SelectionChanged += AIPersonalityCombo_SelectionChanged;
+            }
+            UpdateAIPersonalityVisibility();
+            UpdateAIPersonalityAvailability();
+        }
+
+        /// <summary>What the controls show now, as it would be remembered.</summary>
+        internal StartChoices CurrentChoices()
+        {
+            var defaults = new StartChoices();
+            int Number(TextBox box, int fallback) => int.TryParse(box.Text, out int value) && value >= 0 ? value : fallback;
+            return new StartChoices
+            {
+                CommanderName = string.IsNullOrWhiteSpace(CommanderNameTextBox.Text) ? defaults.CommanderName : CommanderNameTextBox.Text.Trim(),
+                MapType = MapTypeCombo.SelectedIndex,
+                MapSize = TagOf(MapSizeCombo, defaults.MapSize),
+                Opponents = OpponentsCombo.SelectedIndex + 1,
+                Difficulty = DifficultyCombo.SelectedIndex,
+                Resources = ResourcesCombo.SelectedIndex,
+                StartingGold = Number(StartingGoldTextBox, defaults.StartingGold),
+                StartingSteel = Number(StartingSteelTextBox, defaults.StartingSteel),
+                StartingOil = Number(StartingOilTextBox, defaults.StartingOil),
+                TileSize = TagOf(TileSizeCombo, defaults.TileSize),
+                AnimationDelay = TagOf(AnimationSpeedCombo, defaults.AnimationDelay),
+                // Every place, shown or not, so raising the number of opponents next time brings back who was there
+                Opponent = aiPersonalityComboBoxes
+                    .Select(combo => ((combo.SelectedItem as ComboBoxItem)?.Tag as AIPersonality)?.Name).ToList()
+            };
         }
 
         private void InitializeAIPersonalitySelectors()
@@ -317,6 +413,10 @@ namespace EmpireGame
                 AIPersonalities = aiPersonalities,
                 Seed = seed
             };
+
+            // Remember the form for next time. The seed is not kept (see StartChoices).
+            if (choicesPath != null)
+                CurrentChoices().Save(choicesPath);
 
             DialogResult = true;
             Close();

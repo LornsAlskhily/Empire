@@ -435,6 +435,9 @@ namespace EmpireGame
             var accumulators = new JsonObject();
             foreach (var pair in player.ResourceAccumulators) accumulators[pair.Key.ToString()] = pair.Value;
             node["accumulators"] = accumulators;
+            var credit = new JsonObject();
+            foreach (var pair in player.UpkeepCredit) credit[pair.Key.ToString()] = pair.Value;
+            node["upkeepCredit"] = credit;
 
             // Fog of war as one digit per tile: 0 for a tile with no entry, otherwise the level + 1
             node["fog"] = Grid(map, t => player.FogOfWar.TryGetValue(t.Position, out VisibilityLevel level) ? (int)level + 1 : 0);
@@ -577,6 +580,9 @@ namespace EmpireGame
                 order.TankerUnit = One(o["tanker"], units);
                 game.AutomaticOrdersQueue.Enqueue(order);
             }
+
+            // A game saved before units had homes (Upkeep)
+            Upkeep.AssignMissingHomes(game);
             return game;
         }
 
@@ -688,6 +694,9 @@ namespace EmpireGame
             player.ResourceAccumulators.Clear();
             foreach (var pair in node["accumulators"]?.AsObject() ?? new JsonObject())
                 player.ResourceAccumulators[Enum.Parse<ResourceType>(pair.Key)] = (double)pair.Value;
+            player.UpkeepCredit.Clear();
+            foreach (var pair in node["upkeepCredit"]?.AsObject() ?? new JsonObject())
+                player.UpkeepCredit[Enum.Parse<ResourceType>(pair.Key)] = (double)pair.Value;
 
             player.FogOfWar.Clear();
             string fog = (string)node["fog"];

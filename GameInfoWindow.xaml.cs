@@ -180,6 +180,12 @@ namespace EmpireGame
             ResourcesPanel.Children.Add(MakeNote("⛏️  A Miner unit builds mines. Mines must be connected by a supply line to a friendly Base or City to produce income."));
             ResourcesPanel.Children.Add(MakeNote("☢️  Uranium yields 0.25/turn — accumulates over 4 turns before adding 1 to your stockpile."));
 
+            // Upkeep, from the one table the engine uses
+            ResourcesPanel.Children.Add(MakeSectionHeader("💸  Upkeep"));
+            ResourcesPanel.Children.Add(MakeNote($"Every unit has a home: the city or base that built it. A city keeps {Upkeep.CityArmySlots} army-type units (Army, Spy, Sapper, Miner) and {Upkeep.CityMechanizedSlots} machine for nothing; a base keeps {Upkeep.BaseArmySlots} army-type units; a mine keeps none. A structure under full siege keeps no one."));
+            ResourcesPanel.Children.Add(MakeNote($"Every other unit pays each turn: army-type {Upkeep.ArmyGold} gold; a machine {Upkeep.MechanizedGold} gold; a bomber, carrier, battleship, submarine or satellite {Upkeep.HeavyGold} gold. Machines that take oil to build also burn it: {Upkeep.MechanizedOil} a turn, or {Upkeep.HeavyOil} for the heavy ones. Tanks, guns and patrol boats burn none."));
+            ResourcesPanel.Children.Add(MakeNote("If the bill cannot be paid the cheapest units are paid first. A unit left unpaid loses 1 life a turn (never its last), a machine with no oil cannot move, and nothing is built until the bill is met. To cut the bill, move a unit onto or beside a city or base with a place free and use Set home here, or Disband it."));
+
             // Production costs summary
             ResourcesPanel.Children.Add(MakeSectionHeader("💸  Unit Production Costs"));
             ResourcesPanel.Children.Add(MakeTableHeader(CostCols, "Unit", "💰 Gold", "⚙️ Steel", "🛢️ Oil", "☢️ Uranium"));
