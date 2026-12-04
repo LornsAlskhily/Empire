@@ -189,6 +189,17 @@ namespace EmpireGame
 
             messageLog.AddMessage($"Welcome, {gameSettings.CommanderName}!", MessageType.Success);
             messageLog.AddMessage($"Empire Game initialized on {gameSettings.MapType} map.", MessageType.Success);
+
+            // The first thing on the ticker in a new game. It needs the window laid out
+            // (the crawl measures the bar), so it waits for that when the window is new.
+            string welcome = NewsDesk.Welcome(gameSettings.CommanderName);
+            if (IsLoaded) Announce(welcome);
+            else
+            {
+                RoutedEventHandler onLoaded = null;
+                onLoaded = (_, _) => { Loaded -= onLoaded; Announce(welcome); };
+                Loaded += onLoaded;
+            }
             messageLog.AddMessage($"Map seed: {gameSettings.Seed}", MessageType.Info);
             messageLog.AddMessage($"Starting resources: 💰{gameSettings.StartingGold} ⚙️{gameSettings.StartingSteel} 🛢️{gameSettings.StartingOil}", MessageType.Info);
 
@@ -2587,6 +2598,14 @@ namespace EmpireGame
             if (!_newsPlaying) PlayNextHeadline();
         }
 
+        /// <summary>Puts one headline on the ticker and in the log, as ShowNews does for the day's news.</summary>
+        private void Announce(string headline)
+        {
+            _newsQueue.Enqueue(headline);
+            AddMessage($"📻 {headline}", MessageType.Info);
+            if (!_newsPlaying) PlayNextHeadline();
+        }
+
         private void PlayNextHeadline()
         {
             var slide = TimeSpan.FromMilliseconds(220);
@@ -3925,29 +3944,53 @@ namespace EmpireGame
         }
 
         // A civic upgrade button's face: the name, then either a tick (owned) or what it costs.
-        private FrameworkElement MakeUpgradeContent(string label, bool owned, params (string icon, int amount)[] costs)
+        // A civic upgrade's button: its name with its price (or a tick once owned) on the
+        // first line, what it does on the second, and on a third, when it cannot be bought,
+        // why not. The buttons used to show the name and the price alone, so an upgrade had
+        // to be bought to find out what it was.
+        private FrameworkElement MakeUpgradeContent(string label, bool owned, string effect, string reason,
+                                                    params (string icon, int amount)[] costs)
         {
-            var panel = new StackPanel { Orientation = Orientation.Horizontal };
-            panel.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
+            var rows = new StackPanel();
 
+            var top = new DockPanel { LastChildFill = false };
+            var name = new TextBlock { Text = label, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+            DockPanel.SetDock(name, Dock.Left);
+            top.Children.Add(name);
+
+            var price = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            DockPanel.SetDock(price, Dock.Right);
             if (owned)
             {
-                var tick = Glyphs.MakeIcon("Check", 12, new SolidColorBrush(System.Windows.Media.Color.FromRgb(70, 220, 110)));
-                tick.Margin = new Thickness(6, 0, 0, 0);
-                panel.Children.Add(tick);
-                return panel;
+                price.Children.Add(Glyphs.MakeIcon("Check", 12, new SolidColorBrush(System.Windows.Media.Color.FromRgb(70, 220, 110))));
             }
-
-            foreach (var (icon, amount) in costs)
+            else
             {
-                var chip = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(7, 0, 0, 0) };
-                var mark = Glyphs.MakeIcon(icon, 11, System.Windows.Media.Brushes.White);
-                mark.Opacity = 0.8;
-                chip.Children.Add(mark);
-                chip.Children.Add(new TextBlock { Text = amount.ToString(), FontSize = 11, Margin = new Thickness(3, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
-                panel.Children.Add(chip);
+                foreach (var (icon, amount) in costs)
+                {
+                    var chip = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(7, 0, 0, 0) };
+                    var mark = Glyphs.MakeIcon(icon, 11, System.Windows.Media.Brushes.White);
+                    mark.Opacity = 0.8;
+                    chip.Children.Add(mark);
+                    chip.Children.Add(new TextBlock { Text = amount.ToString(), FontSize = 11, Margin = new Thickness(3, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+                    price.Children.Add(chip);
+                }
             }
-            return panel;
+            top.Children.Add(price);
+            rows.Children.Add(top);
+
+            rows.Children.Add(new TextBlock
+            {
+                Text = effect, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0),
+                Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(170, 182, 198))
+            });
+            if (reason != null)
+                rows.Children.Add(new TextBlock
+                {
+                    Text = reason, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 0),
+                    Foreground = System.Windows.Media.Brushes.Orange
+                });
+            return rows;
         }
 
         // Emoji that code assigns to labels in the info panels are swapped for icons after
@@ -7698,47 +7741,46 @@ namespace EmpireGame
             bool own = s.OwnerId == p.PlayerId;
             double pop = s.Population;
 
-            void Set(System.Windows.Controls.Button b, bool owned, string label, int cost, bool extraOk = true)
+            // One row: what it does is always shown; when it cannot be bought, why not
+            void Row(System.Windows.Controls.Button b, string label, string effect, bool owned, string blocked,
+                     params (string icon, int amount)[] costs)
             {
-                b.Content = MakeUpgradeContent(label, owned, ("People", cost));
-                b.IsEnabled = own && !owned && extraOk && (pop - cost >= 1);
+                string reason = owned || !own ? null : blocked;
+                b.Content = MakeUpgradeContent(label, owned, effect, reason, costs);
+                b.IsEnabled = own && !owned && blocked == null;
+                b.ToolTip = owned ? $"{effect}. Already yours." : reason != null ? $"{effect}. {reason}." : effect + ".";
             }
+            string People(int cost) => pop - cost >= 1 ? null : $"Needs {cost + 1} populace here (has {Math.Floor(pop)})";
 
-            Set(UpgIndustryButton, s.HasIndustry, "Industry", CostIndustry);
-            Set(UpgFortifyButton, s.HasFortifications, "Fortify", CostFortify);
-            Set(UpgWatchtowerButton, s.HasWatchtower, "Watchtower", CostWatchtower);
-            Set(UpgHousingButton, s.HasHousing, "Housing", CostHousing);
-            Set(UpgTreasuryButton, s.HasTreasury, "Treasury", CostTreasury);
-            Set(UpgMilitary1Button, p.HasMilitary1, "Military I", CostMilitary1);
+            Row(UpgIndustryButton, "Industry", CivicUpgrades.EffectIndustry, s.HasIndustry, People(CostIndustry), ("People", CostIndustry));
+            Row(UpgFortifyButton, "Fortify", CivicUpgrades.EffectFortify, s.HasFortifications, People(CostFortify), ("People", CostFortify));
+            Row(UpgWatchtowerButton, "Watchtower", CivicUpgrades.EffectWatchtower, s.HasWatchtower, People(CostWatchtower), ("People", CostWatchtower));
+            Row(UpgHousingButton, "Housing", CivicUpgrades.EffectHousing, s.HasHousing, People(CostHousing), ("People", CostHousing));
+            Row(UpgTreasuryButton, "Treasury", CivicUpgrades.EffectTreasury, s.HasTreasury, People(CostTreasury), ("People", CostTreasury));
+            Row(UpgMilitary1Button, "Military I", CivicUpgrades.EffectMilitary1, p.HasMilitary1, People(CostMilitary1), ("People", CostMilitary1));
 
-            UpgMilitary2Button.Content = MakeUpgradeContent("Military II", p.HasMilitary2, ("People", CostMilitary2), ("Gear", SteelCostMilitary2));
-            UpgMilitary2Button.ToolTip = $"Costs {CostMilitary2} populace and {SteelCostMilitary2} steel";
-            UpgMilitary2Button.IsEnabled = own && !p.HasMilitary2 && p.HasMilitary1 &&
-                                           p.GetResource(ResourceType.Steel) >= SteelCostMilitary2 &&
-                                           (pop - CostMilitary2 >= 1);
+            Row(UpgMilitary2Button, "Military II", CivicUpgrades.EffectMilitary2, p.HasMilitary2,
+                !p.HasMilitary1 ? "Needs Military I first"
+                : p.GetResource(ResourceType.Steel) < SteelCostMilitary2 ? $"Needs {SteelCostMilitary2} steel (have {p.GetResource(ResourceType.Steel)})"
+                : People(CostMilitary2),
+                ("People", CostMilitary2), ("Gear", SteelCostMilitary2));
 
-            UpgHighTechButton.Content = MakeUpgradeContent("High Tech", p.HasHighTechnology, ("People", CostHighTechnology), ("Drop", OilCostHighTechnology));
-            UpgHighTechButton.ToolTip = $"Costs {CostHighTechnology} populace and {OilCostHighTechnology} oil";
-            UpgHighTechButton.IsEnabled = own && !p.HasHighTechnology &&
-                                          p.GetResource(ResourceType.Oil) >= OilCostHighTechnology &&
-                                          (pop - CostHighTechnology >= 1);
+            Row(UpgHighTechButton, "High Tech", CivicUpgrades.EffectHighTechnology, p.HasHighTechnology,
+                p.GetResource(ResourceType.Oil) < OilCostHighTechnology ? $"Needs {OilCostHighTechnology} oil (have {p.GetResource(ResourceType.Oil)})"
+                : People(CostHighTechnology),
+                ("People", CostHighTechnology), ("Drop", OilCostHighTechnology));
 
-            UpgHydrogenBombButton.Content = MakeUpgradeContent("H-Bomb", p.HydrogenBombs > 0,
+            CivicUpgrades.CanBuyHydrogenBomb(p, s, out string noBomb);
+            Row(UpgHydrogenBombButton, "H-Bomb", CivicUpgrades.EffectHydrogenBomb, p.HydrogenBombs > 0, noBomb?.TrimEnd('.'),
                 ("People", CivicUpgrades.CostHydrogenBomb), ("Atom", CivicUpgrades.UraniumCostHydrogenBomb));
-            bool canBuyBomb = CivicUpgrades.CanBuyHydrogenBomb(p, s, out string noBomb);
-            UpgHydrogenBombButton.IsEnabled = own && canBuyBomb;
-            UpgHydrogenBombButton.ToolTip = noBomb
-                ?? $"One bombing run that cannot miss and does {Game.HydrogenBombDamage} damage. Costs {CivicUpgrades.CostHydrogenBomb} populace and {CivicUpgrades.UraniumCostHydrogenBomb} uranium; buy again after it is used.";
-            System.Windows.Controls.ToolTipService.SetShowOnDisabled(UpgHydrogenBombButton, true);
 
-            UpgConscriptButton.Content = MakeUpgradeContent("Conscript", false, ("People", CostConscript));
-            UpgConscriptButton.IsEnabled = own && (pop - CostConscript >= 1);
+            Row(UpgConscriptButton, "Conscript", CivicUpgrades.EffectConscript, false, People(CostConscript), ("People", CostConscript));
 
-            UpgRepairButton.Content = MakeUpgradeContent("Repair", s.Life >= s.MaxLife, ("People", CostRepair));
-            UpgRepairButton.IsEnabled = own && CivicUpgrades.CanRepair(s, game.TurnNumber) && (pop - CostRepair >= 1);
-            UpgRepairButton.ToolTip = s.Life >= s.MaxLife ? "Not damaged"
-                : !CivicUpgrades.CanRepair(s, game.TurnNumber) ? "Under attack: repairs can be made a round after the last hit"
-                : $"Restores up to {CivicUpgrades.RepairAmount} life for {CostRepair} populace";
+            Row(UpgRepairButton, "Repair", CivicUpgrades.EffectRepair, false,
+                s.Life >= s.MaxLife ? "Not damaged"
+                : !CivicUpgrades.CanRepair(s, game.TurnNumber) ? "Under attack: wait a round after the last hit"
+                : People(CostRepair),
+                ("People", CostRepair));
         }
 
         /// <summary>
@@ -7779,6 +7821,9 @@ namespace EmpireGame
                     city.ProductionQueue.Enqueue(new UnitProductionOrder(typeof(Fighter), "Fighter"));
                     city.CurrentProductionProgress = 18;
                 }
+                // A mix for the civic upgrades still: one owned, some affordable, some not
+                home.HasIndustry = true;
+                CivicUpgradesContainer.MaxHeight = 900;
                 SelectStructure(home);
             }
             else
@@ -7834,6 +7879,18 @@ namespace EmpireGame
             UpdateResourceDisplay();
             SelectUnit(human.Units.FirstOrDefault(u => u.IsUnpaid) ?? unpaid ?? first);
             RenderMap();
+        }
+
+        /// <summary>The civic upgrades list, opened, for the developer preview's still of it.</summary>
+        internal FrameworkElement PreviewCivicUpgrades
+        {
+            get
+            {
+                CivicUpgradesContainer.BeginAnimation(FrameworkElement.MaxHeightProperty, null);
+                CivicUpgradesContainer.MaxHeight = 900;
+                CivicUpgradesContainer.UpdateLayout();
+                return CivicUpgradesContainer;
+            }
         }
 
         /// <summary>The game behind this window, for the developer preview switches.</summary>
@@ -7892,8 +7949,8 @@ namespace EmpireGame
             CivicUpgradesToggleIcon.Text = _civicUpgradesExpanded ? "−" : "+";
 
             var anim = new System.Windows.Media.Animation.DoubleAnimation(
-                _civicUpgradesExpanded ? 0 : 300,
-                _civicUpgradesExpanded ? 300 : 0,
+                _civicUpgradesExpanded ? 0 : 900,     // room for every row with its three lines
+                _civicUpgradesExpanded ? 900 : 0,
                 TimeSpan.FromMilliseconds(220))
             {
                 EasingFunction = new System.Windows.Media.Animation.CubicEase

@@ -13,6 +13,25 @@ public static class CivicUpgrades
                      CostHighTechnology = 50, OilCostHighTechnology = 3,
                      CostHydrogenBomb = 15, UraniumCostHydrogenBomb = 4;
 
+    // What each upgrade does, in the words the player is shown: on its button, in its
+    // tooltip and in the help screen. Kept here, beside the code that does it, and
+    // checked against that code in --self-test, so the two cannot drift apart. The
+    // buttons used to show a name and a price and nothing else.
+    public const double IndustryProduction = 0.125, HousingGrowth = 0.5;
+    public const int FortifyLife = 5, WatchtowerVision = 1, TreasuryGold = 1, MilitaryLife = 1;
+
+    public static string EffectIndustry => $"+{IndustryProduction * 100:0.#}% production at this structure";
+    public static string EffectFortify => $"+{FortifyLife} maximum life for this structure";
+    public static string EffectWatchtower => $"This structure sees {WatchtowerVision} tile further";
+    public static string EffectHousing => $"+{HousingGrowth:0.#} populace a turn here";
+    public static string EffectTreasury => $"+{TreasuryGold} gold a turn from this structure";
+    public static string EffectMilitary1 => $"+{MilitaryLife} life for every Army you have or build";
+    public static string EffectMilitary2 => $"+{MilitaryLife} life for every Tank you have or build";
+    public static string EffectHighTechnology => "Shows uranium on the map and lets you mine it";
+    public static string EffectHydrogenBomb => $"One bombing run that cannot miss: {Game.HydrogenBombDamage} damage";
+    public static string EffectConscript => "Raises an Army beside this structure at once";
+    public static string EffectRepair => $"Restores up to {RepairAmount} life to this structure";
+
     /// <summary>
     /// Life one Repair restores. It used to restore everything at once: sixty life on a
     /// city, which heals one a round by itself, and could be bought in the middle of a
@@ -34,7 +53,7 @@ public static class CivicUpgrades
         s.HasIndustry = true;
         // +12.5% production. The previous 0.0125 (+1.25%) never changed any unit's
         // build time, since costs are multiples of 10 — the upgrade was a no-op.
-        s.ProductionBonus += 0.125;
+        s.ProductionBonus += IndustryProduction;
         return true;
     }
 
@@ -42,8 +61,8 @@ public static class CivicUpgrades
     {
         if (s.HasFortifications || !SpendPop(s, CostFortify)) return false;
         s.HasFortifications = true;
-        s.MaxLife += 5;
-        s.Heal(5);
+        s.MaxLife += FortifyLife;
+        s.Heal(FortifyLife);
         return true;
     }
 
@@ -51,7 +70,7 @@ public static class CivicUpgrades
     {
         if (s.HasWatchtower || !SpendPop(s, CostWatchtower)) return false;
         s.HasWatchtower = true;
-        s.VisionRange += 1;
+        s.VisionRange += WatchtowerVision;
         return true;
     }
 
@@ -59,7 +78,7 @@ public static class CivicUpgrades
     {
         if (s.HasHousing || !SpendPop(s, CostHousing)) return false;
         s.HasHousing = true;
-        s.GrowthBonus += 0.5;
+        s.GrowthBonus += HousingGrowth;
         return true;
     }
 
@@ -67,7 +86,7 @@ public static class CivicUpgrades
     {
         if (s.HasTreasury || !SpendPop(s, CostTreasury)) return false;
         s.HasTreasury = true;
-        s.GoldBonus += 1;
+        s.GoldBonus += TreasuryGold;
         return true;
     }
 
@@ -75,7 +94,7 @@ public static class CivicUpgrades
     {
         if (p.HasMilitary1 || !SpendPop(s, CostMilitary1)) return false;
         p.HasMilitary1 = true;
-        p.ArmyHealthBonus += 1;
+        p.ArmyHealthBonus += MilitaryLife;
         foreach (var u in p.Units)
             if (u is Army) { u.MaxLife += 1; u.Life = Math.Min(u.Life + 1, u.MaxLife); }
         return true;
@@ -88,7 +107,7 @@ public static class CivicUpgrades
         if (!SpendPop(s, CostMilitary2)) return false;
         p.AddResource(ResourceType.Steel, -SteelCostMilitary2);
         p.HasMilitary2 = true;
-        p.TankHealthBonus += 1;
+        p.TankHealthBonus += MilitaryLife;
         foreach (var u in p.Units)
             if (u is Tank) { u.MaxLife += 1; u.Life = Math.Min(u.Life + 1, u.MaxLife); }
         return true;
