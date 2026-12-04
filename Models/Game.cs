@@ -1884,6 +1884,7 @@ public class Game
                         : structResult.DamageDealt == 0
                         ? $"💣 The bombs missed the {struck} at {targetCoords} ({BombHitChance(targetTile.Structure):P0} chance of a hit)."
                         : $"💣 {struck} at {targetCoords} hit for {structResult.DamageDealt}: {targetTile.Structure.Life}/{targetTile.Structure.MaxLife} HP");
+                    RemoveDestroyedMines();   // a mine bombed flat is gone at once, not at the end of the round
                 }
 
                 bomber.CurrentOrders.Type = OrderType.None;

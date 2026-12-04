@@ -263,7 +263,10 @@ namespace EmpireGame
                     string name = $"{player.Name}'s {s.GetType().Name} {s.GetName()}";
                     if (!structureIds.Add(s.StructureId)) Flag("Two structures share an id, or one is in two players' lists", name);
                     if (s.OwnerId != player.PlayerId) Flag("A structure is listed by a player who is not its owner", name);
-                    if (s.Life <= 0) Flag("A destroyed structure is still in its owner's list", name);
+                    // A city or base at 0 life is not gone: it has been beaten down and stands
+                    // open until someone walks in and takes it. A mine at 0 is destroyed, and
+                    // should have been removed the moment it was.
+                    if (s.Life <= 0 && s is Mine) Flag("A destroyed mine is still on the map and in its owner's list", name);
                     if (s.Life > s.MaxLife) Flag("A structure has more life than its maximum", $"{name} {s.Life}/{s.MaxLife}");
                     Tile tile = game.Map.GetTile(s.Position);
                     if (tile == null || !ReferenceEquals(tile.Structure, s)) Flag("A structure is not on the tile it says it is on", name);

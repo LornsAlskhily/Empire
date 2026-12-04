@@ -275,9 +275,11 @@ state after every player's turn: units, tiles, structures, storage, fuel, orders
 It writes `playthrough.txt` (each anomaly once, with its first round and count) and a file per game. The last
 two games repeat the first two with `Upkeep.Suspended`, to tell what upkeep changes. It runs the rules, not the
 window: the move, attack and capture code in `MainWindow` is not exercised. Fights are not seeded, so two runs
-differ. An anomaly is a question; check the code before treating it as a defect. Known and benign: a destroyed
-mine stays listed until the round's mechanics remove it; an unrevealed spy shares tiles with enemy units and
-stands in enemy cities.
+differ. An anomaly is a question; check the code before treating it as a defect. Known and meant: an unrevealed
+spy shares tiles with enemy units and stands in enemy cities; a city or base at 0 life stays its owner's until a
+unit walks in and takes it. A mine at 0 life is different: it is destroyed, and is removed at once wherever that
+happens (`Game.RemoveDestroyedMines`, called by the window, the AI's attack and the bombing run), not left for
+the end of the round.
 
 **Sapper building**: Sappers construct Bases and Bridges over multiple turns via `Game.ProcessSapperBuilding()` — check here when changing construction rules. Starting either build puts the sapper on sentry (`Sapper.StartBuildingBase` / `StartBuildingBridge`), so Next Unit passes it by and it wakes if an enemy comes into view; waking does not stop the build, and `ResetBuild` (Cancel Build) wakes it. Because Next Unit no longer reaches it, a click on the map must be able to select a building sapper — do not filter it out of the click selection again.
 

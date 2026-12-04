@@ -63,6 +63,7 @@ namespace EmpireGame
             Section("Aircraft fly in a straight line", AirPaths);
             Section("Experience, veterans and elites", ExperienceRules);
             Section("Supply lines through a tile", SupplyLineInfoOnTiles);
+            Section("A destroyed mine is gone at once", DestroyedMineIsGoneAtOnce);
             Section("A map seed gives the same map again", SeededMaps);
             Section("Save and load", SaveRoundTrip);
 
@@ -1669,6 +1670,47 @@ namespace EmpireGame
             high.Map.GetTile(new TilePosition(4, 4)).Terrain = TerrainType.Mountain;
             AddCity(high, 0, 4, 4);
             Check(high.Map.GetTile(new TilePosition(4, 4)).CanUnitEnter(new Tank()), "a city standing on a mountain can still be entered by a tank");
+        }
+
+
+        private static void DestroyedMineIsGoneAtOnce()
+        {
+            // A bomber beside an enemy mine with 1 life left. The bombs land 70% of the time,
+            // so try until they do.
+            bool hit = false, cleared = false, unlisted = false;
+            for (int attempt = 0; attempt < 60 && !hit; attempt++)
+            {
+                Game game = Plain(12, 6);
+                AddCity(game, 0, 1, 2);
+                AddCity(game, 1, 10, 4);
+                var site = new TilePosition(6, 2);
+                var mine = new Mine(ResourceType.Steel) { StructureId = 900 + attempt, OwnerId = 1, Position = site, Life = 1 };
+                game.Players[1].Structures.Add(mine);
+                game.Map.GetTile(site).Structure = mine;
+
+                var bomber = Place(game, new Bomber(), 0, 5, 2);
+                game.AddAutomaticOrder(new AutomaticOrder(bomber, site, AutomaticOrderType.BombingRun));
+                RunOrders(game);
+                if (mine.Life > 0) continue;
+
+                hit = true;
+                cleared = game.Map.GetTile(site).Structure == null;
+                unlisted = !game.Players[1].Structures.Contains(mine);
+            }
+            Check(hit && cleared && unlisted, "a mine bombed to nothing is off the map and out of its owner's list straight away");
+
+            // The same through a computer player's own turn: whatever it destroys is gone by the end of it
+            Game war = Plain(12, 6);
+            AddCity(war, 0, 1, 2);
+            AddCity(war, 1, 10, 4);
+            var dead = new Mine(ResourceType.Oil) { StructureId = 990, OwnerId = 0, Position = new TilePosition(4, 4), Life = 0 };
+            war.Players[0].Structures.Add(dead);
+            war.Map.GetTile(dead.Position).Structure = dead;
+            foreach (Player p in war.Players) p.UpdateVision(war.Map);
+            war.CurrentPlayerIndex = 1;
+            new AIController(war).ExecuteAITurn(war.Players[1]);
+            Check(!war.Players[0].Structures.Contains(dead) && war.Map.GetTile(dead.Position).Structure == null,
+                "a mine at 0 life does not outlast a computer player's turn");
         }
 
         private static void BuildingSapperStandsSentry()
