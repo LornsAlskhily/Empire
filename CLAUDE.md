@@ -124,7 +124,7 @@ aircraft's start is its base, so it refuels once a lap. `Game.ProcessPatrolOrder
 `unit.CurrentOrders`, is a legacy path nothing in the window sets.
 
 **Bombing**: a Bomber's attack on a structure does not use the attack-versus-defence roll. It hits by the size of
-the target (`Game.BombHitChance`: City 95%, Base 80%, Mine 70%) and a hit does `BombDamage` (1 to 7, the
+the target (`Game.BombHitChance`: City 95%, Base 80%, Mine 70%) and a hit does `StructureDamage` (6 to 14, the
 structure's defence bonus ignored); `AttackStructure` and `EstimateStructureAttack` both branch on `Bomber`, so
 the bomb sight, a direct attack and the AI all follow it. Before take-off the window asks
 `Game.BomberMissionFuel` and, for each chosen escort, `Game.EscortMissionFuel`, and warns of a suicide mission:
@@ -210,6 +210,17 @@ that moves or places a unit must too. A routed unit whose saved path crosses gro
 path and plans again. Attacking is priced separately, by `Tile.GetAttackCost`: a tank may attack an enemy on a
 mountain for the 3 the ground costs, and stays where it was after a win. Use it, not `GetMovementCost`, for the
 cost of an attack, or vehicles can no longer touch anything on a mountain.
+
+**Attacking a structure** is one strike (`Game.StrikeStructure`): a roll to hit, then a roll for damage. For a
+Bomber the chance is by the target's size (`BombHitChance`). For everything else the chance is
+`Game.StructureHitChance` (0.30 + 0.07 x Power - 0.004 x the structure's defence at its present life, between
+10% and 95%: a Tank on a full city 45%, Artillery 66%, a Battleship 80%, an Army 17%) and the damage,
+for every unit and for bombs too, is `Game.StructureDamage` (0.6 to 1.4 times Power: a Tank 3 to 7, Artillery 5 to
+11, a Battleship or a Bomber 6 to 14). This replaced a roll-off of d100 + Power against
+d100 + defence, under which a tank hit a city about 15 times in 100 and then for 1 of its 60 life: a player
+watching it had no reason to care. `EstimateStructureAttack` quotes the same rule. The owner of a city or base,
+if human, is told as it passes half, a quarter and nothing (`WarnIfFailing`). Bombs once had a scale of their own
+(1 to 7); there is one scale now, so a change to it changes every attacker.
 
 **Aircraft paths**: `Map.FindPath` returns `Map.StraightLine` for an `AirUnit` with no search, because no tile
 costs an aircraft more than 1 or refuses it. If aircraft are ever given something to avoid, that shortcut has to

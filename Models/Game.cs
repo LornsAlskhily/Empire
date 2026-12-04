@@ -2238,33 +2238,30 @@ public class Game
     {
         if (attacker is Bomber)
         {
-            // A bomber hits by the size of its target; see BombHitChance and BombDamage
+            // A bomber hits by the size of its target (BombHitChance); what lands does StructureDamage
             int worst = 0;
             long sum = 0;
             for (int roll = 1; roll <= 100; roll++)
             {
-                int dealt = Math.Min(structure.Life, BombDamage(roll, attacker, structure));
+                int dealt = Math.Min(structure.Life, StructureDamage(roll, attacker));
                 sum += dealt;
                 worst = Math.Max(worst, dealt);
             }
             return (BombHitChance(structure), sum / 100.0, worst);
         }
 
-        int defense = (int)(structure.GetDefenseBonus() * (structure.Life / (double)structure.MaxLife));
-        int lead = attacker.Attack - defense;
-        int hits = 0, most = 0;
+        // Everything else: see StructureHitChance and StructureDamage
+        double chance = StructureHitChance(attacker, structure);
+        if (chance <= 0) return (0, 0, 0);
+        int most = 0;
         long total = 0;
-        for (int a = 1; a <= 100; a++)
-            for (int d = 1; d <= 100; d++)
-            {
-                int difference = a - d + lead;
-                if (difference <= 0) continue;
-                int damage = Math.Min(structure.Life, Math.Max(1, difference / 10));
-                hits++;
-                total += damage;
-                most = Math.Max(most, damage);
-            }
-        return (hits / 10000.0, hits == 0 ? 0 : total / (double)hits, most);
+        for (int roll = 1; roll <= 100; roll++)
+        {
+            int dealt = Math.Min(structure.Life, StructureDamage(roll, attacker));
+            total += dealt;
+            most = Math.Max(most, dealt);
+        }
+        return (chance, total / 100.0, most);
     }
 
     public CombatResult CalculateCombat(Unit attacker, Unit defender, TilePosition attackerOriginalPosition)
@@ -2868,43 +2865,93 @@ public class Game
     public static double BombHitChance(Structure structure) =>
         structure is City ? 0.95 : structure is Base ? 0.80 : 0.70;   // a mine, or anything smaller
 
-    // What a load that lands does, from one d100 roll: 1 to 7 for a Bomber (Attack 10),
-    // about 4 on average. Walls and a garrison do not stop a bomb, so the structure's
-    // defence bonus plays no part: against a city's 75 it left a bomber next to harmless.
-    private static int BombDamage(int roll, Unit bomber, Structure structure) =>
-        Math.Max(1, (roll + bomber.Attack) / 15);
+    // What a load that lands does is StructureDamage, the same scale every other unit's
+    // hit on a structure uses: 0.6 to 1.4 times Power, so 6 to 14 for a Bomber (Power 10),
+    // 10 on average. It had its own scale of 1 to 7, set when a tank's hit did 1; once a
+    // tank did 3 to 7 a bomber with twice the Power was doing less than one. Walls and a
+    // garrison do not stop a bomb: defence plays no part in whether or how hard it lands.
 
-    private CombatResult BombStructure(Unit bomber, Structure structure, double hitChance, int? fixedDamage)
+    // One strike on a structure, by bomb or by gun: a roll to hit, and if it lands a second
+    // roll for the damage. Shared by every way of attacking a structure, so the replay the
+    // player is shown and the warnings they are given cannot differ between them.
+    private CombatResult StrikeStructure(Unit attacker, Structure structure, double hitChance, Func<int, int> damageForRoll)
     {
-        var result = new CombatResult { Attacker = bomber, Defender = null, DefendingStructure = structure, Rounds = new List<CombatRound>() };
+        var result = new CombatResult { Attacker = attacker, Defender = null, DefendingStructure = structure, Rounds = new List<CombatRound>() };
         var round = new CombatRound();
+        int lifeBefore = structure.Life;
 
         round.AttackerRoll = Random.Shared.Next(1, 101);
         bool hit = round.AttackerRoll <= (int)Math.Round(hitChance * 100);
         if (hit)
         {
             round.DefenderRoll = Random.Shared.Next(1, 101);
-            int damage = fixedDamage ?? BombDamage(round.DefenderRoll, bomber, structure);
-            int lifeBefore = structure.Life;
+            int damage = damageForRoll(round.DefenderRoll);
             structure.Life = Math.Max(0, structure.Life - damage);
             result.DamageDealt = lifeBefore - structure.Life;
-            structure.LastAttackedTurn = TurnNumber;
+            structure.LastAttackedTurn = TurnNumber;   // suppress healing for this turn and next
         }
         round.AttackerWon = hit;
         round.AttackerScore = hit ? 100 : 0;
         round.DefenderScore = hit ? 0 : 100;
-        round.AttackerLifeAfter = bomber.Life;
+        round.AttackerLifeAfter = attacker.Life;
         round.DefenderLifeAfter = structure.Life;
 
         result.Rounds.Add(round);
         result.AttackerWon = structure.Life <= 0;
         result.StructureDestroyed = structure.Life <= 0;
+        WarnIfFailing(structure, lifeBefore);
         return result;
     }
 
+    // A human whose city or base is being worn down is told as it passes half its life,
+    // and again at a quarter. A string of "-1"s floating over a city was easy to shrug
+    // off; this says how far it has gone.
+    private void WarnIfFailing(Structure structure, int lifeBefore)
+    {
+        if (!(structure is City || structure is Base) || structure.Life >= lifeBefore) return;
+        Player owner = Players.FirstOrDefault(p => p.PlayerId == structure.OwnerId);
+        if (owner == null || owner.IsAI) return;
+
+        double before = lifeBefore / (double)structure.MaxLife, now = structure.Life / (double)structure.MaxLife;
+        if (structure.Life <= 0)
+            ProductionMessages.Enqueue($"🔴 {structure.GetName()} has no defences left. The next enemy to walk in takes it.");
+        else if (before > 0.25 && now <= 0.25)
+            ProductionMessages.Enqueue($"🔴 {structure.GetName()} is close to falling: {structure.Life}/{structure.MaxLife}. Relieve it now.");
+        else if (before > 0.5 && now <= 0.5)
+            ProductionMessages.Enqueue($"⚠ {structure.GetName()} has lost half its defences: {structure.Life}/{structure.MaxLife}.");
+    }
+
+    // ===================== Guns against walls =====================
+
+    /// <summary>
+    /// The chance a unit's attack on a structure lands. More Power hits more often; the
+    /// structure's defence (its walls and garrison, fading as it is damaged) hits back
+    /// against that. A Tank on a full-strength city lands about 45 in 100; Artillery 66;
+    /// a Battleship 80; an Army 17.
+    ///
+    /// It replaces a roll-off, attacker's d100 + Power against defender's d100 + defence,
+    /// under which a Tank (Power 5) hit a city (defence 50) about 15 times in 100, and
+    /// then nearly always for 1 of its 60 life. A city under attack by tanks lost a point
+    /// or two a turn and healed it back: there was nothing to be alarmed about.
+    /// </summary>
+    public static double StructureHitChance(Unit attacker, Structure structure)
+    {
+        if (attacker.Attack <= 0) return 0;
+        double defense = structure.GetDefenseBonus() * (structure.Life / (double)Math.Max(1, structure.MaxLife));
+        return Math.Clamp(0.30 + 0.07 * attacker.Attack - 0.004 * defense, 0.10, 0.95);
+    }
+
+    /// <summary>
+    /// What a hit that lands does, from one d100 roll: between 0.6 and 1.4 times the
+    /// attacker's Power, at least 1. A Tank does 3 to 7, Artillery 5 to 11, a Battleship
+    /// 6 to 14, an Army 1.
+    /// </summary>
+    public static int StructureDamage(int roll, Unit attacker) =>
+        Math.Max(1, (int)Math.Round(attacker.Attack * (0.6 + 0.8 * roll / 100.0)));
+
     /// <summary>A hydrogen bomb on a structure: a certain hit for HydrogenBombDamage.</summary>
     public CombatResult DropHydrogenBomb(Unit bomber, Structure structure) =>
-        BombStructure(bomber, structure, 1.0, HydrogenBombDamage);
+        StrikeStructure(bomber, structure, 1.0, _ => HydrogenBombDamage);
 
     // ===================== Mission fuel =====================
 
@@ -2972,55 +3019,9 @@ public class Game
     public CombatResult AttackStructure(Unit attacker, Structure structure)
     {
         if (attacker is Bomber)
-            return BombStructure(attacker, structure, BombHitChance(structure), null);
+            return StrikeStructure(attacker, structure, BombHitChance(structure), roll => StructureDamage(roll, attacker));
 
-        var result = new CombatResult
-        {
-            Attacker = attacker,
-            Defender = null,
-            DefendingStructure = structure,
-            Rounds = new List<CombatRound>()
-        };
-
-        var random = new Random();
-        int attackerPower = attacker.Attack;
-        int defenseBonus = structure.GetDefenseBonus();
-
-        var round = new CombatRound();
-
-        round.AttackerRoll = random.Next(1, 101);
-        round.AttackerScore = round.AttackerRoll + attackerPower;
-
-        int structureDefense = (int)(defenseBonus * (structure.Life / (double)structure.MaxLife));
-        round.DefenderRoll = random.Next(1, 101);
-        round.DefenderScore = round.DefenderRoll + structureDefense;
-
-        if (round.AttackerScore > round.DefenderScore)
-        {
-            int damage = Math.Max(1, (round.AttackerScore - round.DefenderScore) / 10);
-            int lifeBefore = structure.Life;
-            structure.Life = Math.Max(0, structure.Life - damage);
-            result.DamageDealt = lifeBefore - structure.Life;
-            structure.LastAttackedTurn = TurnNumber; // suppress healing for this turn and next
-            round.AttackerWon = true;
-        }
-        else
-        {
-            round.AttackerWon = false;
-        }
-
-        round.AttackerLifeAfter = attacker.Life;
-        round.DefenderLifeAfter = structure.Life;
-
-        result.Rounds.Add(round);
-        result.AttackerWon = structure.Life <= 0;
-
-        if (structure.Life <= 0)
-        {
-            result.StructureDestroyed = true;
-        }
-
-        return result;
+        return StrikeStructure(attacker, structure, StructureHitChance(attacker, structure), roll => StructureDamage(roll, attacker));
     }
     private int GetAttackBonus(Unit attacker, Unit defender)
     {
