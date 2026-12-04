@@ -141,6 +141,8 @@
                     </StackPanel>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Button x:Name="MarketButton" Content="Market" Height="30" Padding="12,0" Margin="0,0,14,0"
+                                Click="MarketButton_Click" ToolTip="Trade steel, oil and uranium for gold (needs the Market civic upgrade)"/>
                         <Button x:Name="SaveGameButton" Content="Save" Height="30" Padding="12,0" Margin="0,0,6,0"
                                 Click="SaveGameButton_Click" ToolTip="Save this game to a file"/>
                         <Button x:Name="LoadGameButton" Content="Load" Height="30" Padding="12,0" Margin="0,0,14,0"
@@ -1001,6 +1003,7 @@
                                         <Button x:Name="UpgMilitary2Button" Click="UpgMilitary2_Click"/>
                                         <Button x:Name="UpgHighTechButton" Click="UpgHighTech_Click"/>
                                         <Button x:Name="UpgHydrogenBombButton" Click="UpgHydrogenBomb_Click"/>
+                                        <Button x:Name="UpgMarketButton" Click="UpgMarket_Click"/>
                                         <Button x:Name="UpgConscriptButton" Click="UpgConscript_Click"/>
                                         <Button x:Name="UpgRepairButton" Click="UpgRepair_Click"/>
                                     </StackPanel>

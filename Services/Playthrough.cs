@@ -156,7 +156,8 @@ namespace EmpireGame
         private static string Standing(Game game, int round) =>
             $"round {round,3}: " + string.Join(" | ", game.Players.Select(p =>
                 $"{p.Name}: {p.Structures.Count(s => s is City)}c {p.Structures.Count(s => s is Base)}b {p.Structures.Count(s => s is Mine)}m, " +
-                $"{p.Units.Count}u, gold {p.Gold} steel {p.Steel} oil {p.Oil}{(p.InDeficit ? " DEFICIT" : "")}{(p.HasBeenEliminated ? " (out)" : "")}"));
+                $"{p.Units.Count}u, gold {p.Gold} steel {p.Steel} oil {p.Oil}{(p.HasMarket ? " M" : "")}{(p.InDeficit ? " DEFICIT" : "")}{(p.HasBeenEliminated ? " (out)" : "")}"))
+            + " || market: " + string.Join(", ", Market.Traded.Select(r => $"{Market.Name(r)} {game.MarketStock(r)} @ {Market.SellPrice(game, r):0.00}"));
 
         // ───────────────────────── the human seat ─────────────────────────
 

@@ -76,7 +76,7 @@ The AI ferries through `AIController.HandleFerrying`: it numbers the land masses
 
 - **Resources** — `Models/ResourceDefinition.cs` holds the registry of all resource types (Gold, Steel, Oil, Uranium): display name, mineability, mine HP, yield/turn, icon, color. Adding a resource starts here.
 - **Unit build costs** — `UnitProductionOrder.Costs` (in `Models/UnitProductionOrder.cs`) is the canonical per-resource cost table read by both the player build menu and the AI. Populace consumed per unit is `UnitProductionOrder.PopulationCost` (Army/Spy 4, Miner 2, machines 0).
-- **Civic upgrades** — `Services/CivicUpgrades.cs` (static class): populace-purchased structure upgrades (Industry, Fortify, Watchtower, Housing, Treasury, Military I/II, High Technology, Hydrogen Bomb, Repair, Conscript).
+- **Civic upgrades** — `Services/CivicUpgrades.cs` (static class): populace-purchased structure upgrades (Industry, Fortify, Watchtower, Housing, Treasury, Military I/II, High Technology, Hydrogen Bomb, Market, Repair, Conscript).
 
 ## Core Game Systems
 
@@ -137,6 +137,24 @@ is spent at take-off (`AutomaticOrder.HydrogenBomb`; a cancelled run returns it)
 enemy unit a bomb can reach on the tile and does `Game.HydrogenBombDamage` (100) without fail
 (`Game.DropHydrogenBomb`). The AI neither buys nor uses it.
 
+**Steel, oil and the market.** People are paid for in gold; machines mostly in steel and oil
+(`UnitProductionOrder.Costs`: a tank 1 gold and 5 steel, a battleship 2 gold, 16 steel and 8 oil). Build *time*
+is no longer read off the gold price: it is `UnitProductionOrder.Effort` (the old gold prices), so nothing builds
+faster for being cheaper in gold. Add a unit to both tables. Fortify, Watchtower and Repair take steel as well as
+populace, and so their `Buy` methods take the owning `Player`; repairing a unit in a hangar or shipyard takes 1
+steel per point of life (`MainWindow.PaySteelForRepair`). The **Market** civic upgrade (`Player.HasMarket`,
+`Services/Market.cs`, `MarketWindow`) trades steel, oil and uranium for gold, by hand or through
+`Player.MarketCeiling`: whatever a player holds over a ceiling is sold at the start of their turn, after income
+and before upkeep (`Market.AutoSell` in `ProcessTurnMechanics`). A price follows scarcity, `Market.SellPrice`:
+what all players hold plus the market's own stock (`Game.MarketPool`), per player still in the game, against
+`NormalSupply`; between a tenth of and twice `BaseValue`. Selling moves goods to the pool and so does not move
+the price; using a resource up does. Buying costs `BuySpread` (2) times the sale price and only what the pool
+holds can be bought. `Market.Settle` sells a tenth of the pool on each round. **That last rule was needed:**
+without it, played out, the pool reached three to four thousand of each by round 400 and both prices sat on the
+floor. The AI buys a market early, sets ceilings of 60 (`Market.AiCeiling`) and buys steel or oil it is short of
+(`Market.AiBuyShortfalls`). ENN runs a Market Watch when a price has moved a fifth, at most every 5 turns
+(`Game.GatherNews`, `NewsDesk.MarketWatch`).
+
 **Upkeep and homes** (`Services/Upkeep.cs`, the one place for the rates and rules; the engine, the window, the
 help screen and the AI read it). Every unit has a home, `Unit.HomeStructureId`: the city or base that built it
 (starting units: the starting city; a conscript: where it was raised; a miner built at a mine: none). This is
@@ -144,7 +162,7 @@ not `AirUnit.HomeBaseId`, which only says which hangar an aircraft is parked in.
 (Army, Spy, Sapper, Miner) and 1 machine for nothing, a base 2 army-type units, a mine none, a structure under
 full siege none; the dearest machine takes the machine place. Everything else pays each turn, straight after
 income (`Upkeep.Charge` in `ProcessTurnMechanics`): army-type 0.2 gold, a machine 0.4 gold, a heavy one (Bomber,
-Carrier, Battleship, Submarine, satellites) 0.8; a machine also burns 0.1 oil (heavy 0.2) **only if it takes oil
+Carrier, Battleship, Submarine, satellites) 0.8; a machine also burns 0.25 oil (heavy 0.5) **only if it takes oil
 to build**, so tanks, guns and patrol boats burn none and a player with no oil well can still move them.
 Fractions are kept as `Player.UpkeepCredit`. A home is looked up among its owner's *current* structures, so a
 captured or destroyed home simply stops supporting; nothing is cleared at the capture sites. When the bill

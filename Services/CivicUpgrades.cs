@@ -11,7 +11,13 @@ public static class CivicUpgrades
                      CostTreasury = 30, CostMilitary1 = 40, CostMilitary2 = 40, CostConscript = 8,
                      CostRepair = 12, SteelCostMilitary2 = 10,
                      CostHighTechnology = 50, OilCostHighTechnology = 3,
-                     CostHydrogenBomb = 15, UraniumCostHydrogenBomb = 4;
+                     CostHydrogenBomb = 15, UraniumCostHydrogenBomb = 4,
+                     CostMarket = 20,
+                     // Walls, towers and repairs are built of something: steel, as well as hands
+                     SteelCostFortify = 5, SteelCostWatchtower = 3, SteelCostRepair = 4;
+
+    /// <summary>Steel to repair one point of a unit's life in a hangar or shipyard. It used to be free.</summary>
+    public const int SteelPerLifeRepaired = 1;
 
     // What each upgrade does, in the words the player is shown: on its button, in its
     // tooltip and in the help screen. Kept here, beside the code that does it, and
@@ -31,6 +37,7 @@ public static class CivicUpgrades
     public static string EffectHydrogenBomb => $"One bombing run that cannot miss: {Game.HydrogenBombDamage} damage";
     public static string EffectConscript => "Raises an Army beside this structure at once";
     public static string EffectRepair => $"Restores up to {RepairAmount} life to this structure";
+    public static string EffectMarket => "Trade steel, oil and uranium for gold; sell surplus by rule";
 
     /// <summary>
     /// Life one Repair restores. It used to restore everything at once: sixty life on a
@@ -57,18 +64,24 @@ public static class CivicUpgrades
         return true;
     }
 
-    public static bool BuyFortify(Structure s)
+    public static bool BuyFortify(Player owner, Structure s)
     {
-        if (s.HasFortifications || !SpendPop(s, CostFortify)) return false;
+        if (s.HasFortifications) return false;
+        if (owner.GetResource(ResourceType.Steel) < SteelCostFortify) return false;
+        if (!SpendPop(s, CostFortify)) return false;
+        owner.AddResource(ResourceType.Steel, -SteelCostFortify);
         s.HasFortifications = true;
         s.MaxLife += FortifyLife;
         s.Heal(FortifyLife);
         return true;
     }
 
-    public static bool BuyWatchtower(Structure s)
+    public static bool BuyWatchtower(Player owner, Structure s)
     {
-        if (s.HasWatchtower || !SpendPop(s, CostWatchtower)) return false;
+        if (s.HasWatchtower) return false;
+        if (owner.GetResource(ResourceType.Steel) < SteelCostWatchtower) return false;
+        if (!SpendPop(s, CostWatchtower)) return false;
+        owner.AddResource(ResourceType.Steel, -SteelCostWatchtower);
         s.HasWatchtower = true;
         s.VisionRange += WatchtowerVision;
         return true;
@@ -120,10 +133,25 @@ public static class CivicUpgrades
     public static bool CanRepair(Structure s, int currentTurn) =>
         s.Life < s.MaxLife && currentTurn - s.LastAttackedTurn > 1;
 
-    public static bool Repair(Structure s, int currentTurn)
+    public static bool Repair(Player owner, Structure s, int currentTurn)
     {
-        if (!CanRepair(s, currentTurn) || !SpendPop(s, CostRepair)) return false;
+        if (!CanRepair(s, currentTurn)) return false;
+        if (owner.GetResource(ResourceType.Steel) < SteelCostRepair) return false;
+        if (!SpendPop(s, CostRepair)) return false;
+        owner.AddResource(ResourceType.Steel, -SteelCostRepair);
         s.Heal(RepairAmount);
+        return true;
+    }
+
+    /// <summary>
+    /// The Market: once bought, the player may trade steel, oil and uranium for gold
+    /// (Services/Market.cs) and set ceilings above which a resource is sold automatically.
+    /// One for the whole empire.
+    /// </summary>
+    public static bool BuyMarket(Player p, Structure s)
+    {
+        if (p.HasMarket || !SpendPop(s, CostMarket)) return false;
+        p.HasMarket = true;
         return true;
     }
 

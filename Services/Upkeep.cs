@@ -28,7 +28,7 @@ public static class Upkeep
     // income and city walls lowered, cities change hands and a human with a large army
     // still sees the bill reach their income.
     public const double ArmyGold = 0.2, MechanizedGold = 0.4, HeavyGold = 0.8;
-    public const double MechanizedOil = 0.1, HeavyOil = 0.2;
+    public const double MechanizedOil = 0.25, HeavyOil = 0.5;   // raised again with the market: oil should be something a fleet runs out of
 
     /// <summary>
     /// Developer aid only (the playthrough): with this set nothing is charged, so a game

@@ -67,6 +67,7 @@ namespace EmpireGame
 
             SurveyLandmasses(aiPlayer);
             Upkeep.AiBalanceBooks(game, aiPlayer);   // rehome, then disband, before deciding what to build
+            Market.AiBuyShortfalls(game, aiPlayer);  // steel or oil it lacks, if it has a market and gold to spare
             HandleProduction(aiPlayer);
             HandleMining(aiPlayer);
             DeployStoredUnits(aiPlayer);      // so a new transport is in the water before ferrying
@@ -87,12 +88,14 @@ namespace EmpireGame
             string[] priority;
             switch (playstyle)
             {
-                case AIPlaystyle.Aggressive: priority = new[] { "mil1", "mil2", "industry", "conscript" }; break;
-                case AIPlaystyle.Defensive:  priority = new[] { "fortify", "watchtower", "mil1", "repair" }; break;
-                case AIPlaystyle.Buildup:    priority = new[] { "housing", "treasury", "industry" }; break;
-                case AIPlaystyle.Naval:      priority = new[] { "treasury", "industry", "hightech" }; break;
-                case AIPlaystyle.Aerial:     priority = new[] { "industry", "hightech", "watchtower" }; break;
-                default:                     priority = new[] { "industry", "housing", "mil1" }; break;
+                // Everyone wants a market, after the first thing their style is about: it
+                // turns steel and oil they cannot use into gold, and buys what they lack
+                case AIPlaystyle.Aggressive: priority = new[] { "mil1", "market", "mil2", "industry", "conscript" }; break;
+                case AIPlaystyle.Defensive:  priority = new[] { "fortify", "market", "watchtower", "mil1", "repair" }; break;
+                case AIPlaystyle.Buildup:    priority = new[] { "housing", "market", "treasury", "industry" }; break;
+                case AIPlaystyle.Naval:      priority = new[] { "treasury", "market", "industry", "hightech" }; break;
+                case AIPlaystyle.Aerial:     priority = new[] { "industry", "market", "hightech", "watchtower" }; break;
+                default:                     priority = new[] { "industry", "market", "housing", "mil1" }; break;
             }
 
             // One purchase per structure per turn, in priority order. While a one-time upgrade
@@ -133,6 +136,7 @@ namespace EmpireGame
             "mil1" => ai.HasMilitary1,
             "mil2" => ai.HasMilitary2,
             "hightech" => ai.HasHighTechnology,
+            "market" => ai.HasMarket,
             _ => false
         };
 
@@ -142,6 +146,8 @@ namespace EmpireGame
         {
             "mil2" => ai.HasMilitary1 && ai.GetResource(ResourceType.Steel) >= CivicUpgrades.SteelCostMilitary2,
             "hightech" => ai.GetResource(ResourceType.Oil) >= CivicUpgrades.OilCostHighTechnology,
+            "fortify" => ai.GetResource(ResourceType.Steel) >= CivicUpgrades.SteelCostFortify,
+            "watchtower" => ai.GetResource(ResourceType.Steel) >= CivicUpgrades.SteelCostWatchtower,
             _ => true
         };
 
@@ -151,8 +157,8 @@ namespace EmpireGame
             switch (key)
             {
                 case "industry":   return s.Population >= CivicUpgrades.CostIndustry   + buffer && CivicUpgrades.BuyIndustry(s);
-                case "fortify":    return s.Population >= CivicUpgrades.CostFortify    + buffer && CivicUpgrades.BuyFortify(s);
-                case "watchtower": return s.Population >= CivicUpgrades.CostWatchtower + buffer && CivicUpgrades.BuyWatchtower(s);
+                case "fortify":    return s.Population >= CivicUpgrades.CostFortify    + buffer && CivicUpgrades.BuyFortify(ai, s);
+                case "watchtower": return s.Population >= CivicUpgrades.CostWatchtower + buffer && CivicUpgrades.BuyWatchtower(ai, s);
                 case "housing":    return s.Population >= CivicUpgrades.CostHousing    + buffer && CivicUpgrades.BuyHousing(s);
                 case "treasury":   return s.Population >= CivicUpgrades.CostTreasury   + buffer && CivicUpgrades.BuyTreasury(s);
                 case "mil1":       return s.Population >= CivicUpgrades.CostMilitary1  + buffer && CivicUpgrades.BuyMilitary1(ai, s);
@@ -160,7 +166,11 @@ namespace EmpireGame
                 case "hightech":   return s.Population >= CivicUpgrades.CostHighTechnology + buffer &&
                                           ai.GetResource(ResourceType.Oil) >= CivicUpgrades.OilCostHighTechnology &&
                                           CivicUpgrades.BuyHighTechnology(ai, s);
-                case "repair":     return s.Population >= CivicUpgrades.CostRepair + buffer && CivicUpgrades.Repair(s, game.TurnNumber);
+                case "repair":     return s.Population >= CivicUpgrades.CostRepair + buffer && CivicUpgrades.Repair(ai, s, game.TurnNumber);
+                case "market":
+                    if (!(s.Population >= CivicUpgrades.CostMarket + buffer && CivicUpgrades.BuyMarket(ai, s))) return false;
+                    Market.AiSetCeilings(ai);
+                    return true;
                 case "conscript":  return s.Population >= CivicUpgrades.CostConscript  + buffer && Upkeep.AiCanSustain(game, ai, s, typeof(Army))
                                           && CivicUpgrades.Conscript(game, ai, s) != null;
                 default: return false;

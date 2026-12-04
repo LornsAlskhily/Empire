@@ -59,6 +59,7 @@ namespace EmpireGame
             Section("The AI lives within its means", AiLivesWithinItsMeans);
             Section("Enterprise News Network", NewsNetwork);
             Section("ENN commentators", NewsCommentatorsSpeak);
+            Section("Steel, oil and the market", SteelOilAndTheMarket);
             Section("The Start form remembers its choices", StartFormRemembers);
             Section("Aircraft fly in a straight line", AirPaths);
             Section("Experience, veterans and elites", ExperienceRules);
@@ -1551,7 +1552,7 @@ namespace EmpireGame
             int life = city.MaxLife, vision = city.VisionRange, gold = city.GoldBonus, armyLife = army.MaxLife, tankLife = tank.MaxLife;
             me.AddResource(ResourceType.Steel, 50);
 
-            bool bought = CivicUpgrades.BuyIndustry(city) && CivicUpgrades.BuyFortify(city) && CivicUpgrades.BuyWatchtower(city)
+            bool bought = CivicUpgrades.BuyIndustry(city) && CivicUpgrades.BuyFortify(me, city) && CivicUpgrades.BuyWatchtower(me, city)
                           && CivicUpgrades.BuyHousing(city) && CivicUpgrades.BuyTreasury(city)
                           && CivicUpgrades.BuyMilitary1(me, city) && CivicUpgrades.BuyMilitary2(me, city);
             Check(bought, "(set-up) every one-time upgrade can be bought by a rich city");
@@ -1713,6 +1714,165 @@ namespace EmpireGame
                 "a mine at 0 life does not outlast a computer player's turn");
         }
 
+
+        private static void SteelOilAndTheMarket()
+        {
+            // ── what things cost ──
+            var foot = new[] { typeof(Army), typeof(Miner), typeof(Spy) };
+            var machines = UnitProductionOrder.Costs.Keys.Where(t => !foot.Contains(t) && t != typeof(Sapper)).ToList();
+            int Cost(Type t, ResourceType r) => UnitProductionOrder.GetCost(t).TryGetValue(r, out int v) ? v : 0;
+            Check(foot.All(t => Cost(t, ResourceType.Steel) == 0 && Cost(t, ResourceType.Oil) == 0 && Cost(t, ResourceType.Gold) >= 2),
+                "Army, Miner and Spy are paid for in gold alone");
+            Check(machines.Count == 15 && machines.All(t => Cost(t, ResourceType.Gold) <= 3 && Cost(t, ResourceType.Steel) >= 3 && Cost(t, ResourceType.Steel) > Cost(t, ResourceType.Gold)),
+                "every machine costs more steel than gold, and at most 3 gold: " +
+                string.Join(", ", new[] { typeof(Tank), typeof(Bomber), typeof(Battleship) }.Select(t => $"{t.Name} {Cost(t, ResourceType.Gold)}g {Cost(t, ResourceType.Steel)}s {Cost(t, ResourceType.Oil)}o")));
+            Check(UnitProductionOrder.PointsToBuild(typeof(Army)) == 20 && UnitProductionOrder.PointsToBuild(typeof(Tank)) == 30
+                  && UnitProductionOrder.PointsToBuild(typeof(Battleship)) == 90 && new UnitProductionOrder(typeof(Battleship), "Battleship").TotalCost == 90
+                  && UnitProductionOrder.Effort.Count == UnitProductionOrder.Costs.Count,
+                "build times are what they were (an army 20 points, a tank 30, a battleship 90), not read off the new gold prices");
+            Check(!Upkeep.BurnsOil(typeof(Tank)) && !Upkeep.BurnsOil(typeof(Artillery)) && !Upkeep.BurnsOil(typeof(PatrolBoat))
+                  && Upkeep.BurnsOil(typeof(Fighter)) && Upkeep.BurnsOil(typeof(Destroyer)) && Upkeep.BurnsOil(typeof(Battleship)),
+                "tanks, guns and patrol boats still take no oil to build or to keep; aircraft and warships do");
+
+            // ── steel for walls, towers and repairs ──
+            (Game game, Player me, City city) World()
+            {
+                Game game = Plain(30, 10);
+                var city = (City)AddCity(game, 0, 4, 4);
+                AddCity(game, 1, 26, 6);
+                city.Population = 200;
+                return (game, game.Players[0], city);
+            }
+            var (g, me, home) = World();
+            Check(!CivicUpgrades.BuyFortify(me, home) && !CivicUpgrades.BuyWatchtower(me, home) && home.Population == 200,
+                "Fortify and Watchtower are refused without steel, and take no populace when they are");
+            me.Steel = 20;
+            home.Life = 10;
+            bool built = CivicUpgrades.BuyFortify(me, home) && CivicUpgrades.BuyWatchtower(me, home) && CivicUpgrades.Repair(me, home, g.TurnNumber + 5);
+            Check(built && me.Steel == 20 - CivicUpgrades.SteelCostFortify - CivicUpgrades.SteelCostWatchtower - CivicUpgrades.SteelCostRepair,
+                $"with it they cost {CivicUpgrades.SteelCostFortify} and {CivicUpgrades.SteelCostWatchtower} steel, and a repair {CivicUpgrades.SteelCostRepair}");
+            me.Steel = 0;
+            home.Life = 10;
+            Check(!CivicUpgrades.Repair(me, home, g.TurnNumber + 5) && home.Life == 10, "a repair is refused without steel");
+
+            // ── the market ──
+            (g, me, home) = World();
+            Player rival = g.Players[1];
+            me.Steel = 200;
+            Check(!Market.CanSell(g, me, ResourceType.Steel, 10, out string why) && why.Contains("no Market") && Market.Sell(g, me, ResourceType.Steel, 10) == 0 && me.Steel == 200,
+                "nothing can be sold without the Market upgrade");
+            Check(CivicUpgrades.BuyMarket(me, home) && me.HasMarket && home.Population == 200 - CivicUpgrades.CostMarket && !CivicUpgrades.BuyMarket(me, home),
+                $"the Market is bought once, for {CivicUpgrades.CostMarket} populace");
+
+            // Scarcity. Two players; the market opens with 20 steel.
+            double Supply() => Market.Supply(g, ResourceType.Steel);
+            double plenty = Market.SellPrice(g, ResourceType.Steel);
+            Check(Supply() == (200 + Market.OpeningStock) / 2.0 && Math.Abs(plenty - 0.5 * 80 / (40 + 110)) < 1e-9,
+                $"a price follows what the world holds per player: 110 steel each makes it {plenty:0.000} gold");
+            me.Steel = 20;
+            double normal = Market.SellPrice(g, ResourceType.Steel);
+            me.Steel = 0; g.MarketPool[ResourceType.Steel] = 0;
+            double none = Market.SellPrice(g, ResourceType.Steel);
+            me.Steel = 1000000;
+            double glut = Market.SellPrice(g, ResourceType.Steel);
+            Check(none > normal && normal > plenty && plenty > glut && none == 0.5 * Market.MostScarce && Math.Abs(glut - 0.5 * Market.LeastScarce) < 1e-9,
+                $"scarcer is dearer: {none:0.00} with none in the world, {normal:0.00} with a little, {plenty:0.00} with plenty, never under {glut:0.00}");
+            Check(Market.SellPrice(g, ResourceType.Uranium) > Market.SellPrice(g, ResourceType.Oil) && Market.SellPrice(g, ResourceType.Gold) == 0,
+                "uranium is worth far more than oil, and gold is not traded");
+
+            // Selling
+            me.Steel = 200; g.MarketPool[ResourceType.Steel] = Market.OpeningStock; me.Gold = 0;
+            double before = Market.SellPrice(g, ResourceType.Steel);
+            double value = Market.Sell(g, me, ResourceType.Steel, 100);
+            Check(me.Steel == 100 && g.MarketStock(ResourceType.Steel) == Market.OpeningStock + 100 && Math.Abs(value - before * 100) < 1e-9
+                  && me.Gold == (int)Math.Floor(value) && Market.SellPrice(g, ResourceType.Steel) == before,
+                $"selling 100 steel moves it to the market for {value:0.##} gold; the price does not move, since nothing left the world");
+            double carried = value - Math.Floor(value);
+            Market.Sell(g, me, ResourceType.Steel, 4);
+            Check(me.Gold == (int)Math.Floor(value + before * 4 + 1e-9) && carried > 0, "fractions of a gold from small sales add up and are not lost");
+            Check(!Market.CanSell(g, me, ResourceType.Steel, 5000, out _), "you cannot sell what you have not got");
+
+            // Buying
+            me.Gold = 50; me.Oil = 0;
+            int price = Market.CostToBuy(g, ResourceType.Oil, 10);
+            Check(price == (int)Math.Ceiling(Market.BuyPrice(g, ResourceType.Oil) * 10 - 1e-9) && Market.BuyPrice(g, ResourceType.Oil) == Market.SellPrice(g, ResourceType.Oil) * Market.BuySpread,
+                $"buying costs {Market.BuySpread:0.#} times the selling price, in whole gold: 10 oil for {price}");
+            Check(Market.Buy(g, me, ResourceType.Oil, 10) && me.Oil == 10 && me.Gold == 50 - price && g.MarketStock(ResourceType.Oil) == Market.OpeningStock - 10,
+                "bought oil comes out of the market's stock");
+            Check(!Market.CanBuy(g, me, ResourceType.Oil, 11, out string noStock) && noStock.Contains("holds only"), "the market cannot sell more than it holds");
+            me.Gold = 0;
+            Check(!Market.CanBuy(g, me, ResourceType.Oil, 1, out string noGold) && noGold.Contains("gold"), "nor to a player without the gold");
+
+            double held = Market.SellPrice(g, ResourceType.Steel);
+            me.Steel -= 80;   // built into tanks
+            Check(Market.SellPrice(g, ResourceType.Steel) > held, "using a resource up is what makes it scarcer and dearer");
+
+            // The market sells on
+            (g, me, home) = World();
+            g.MarketPool[ResourceType.Steel] = 1020;
+            g.MarketPool[ResourceType.Oil] = Market.OpeningStock;
+            Market.Settle(g);
+            Check(g.MarketStock(ResourceType.Steel) == 1020 - 100 && g.MarketStock(ResourceType.Oil) == Market.OpeningStock,
+                $"each round the market sells on {Market.SoldOnEachRound:P0} of what it holds above its opening stock, so a glut does not last for ever");
+            for (int i = 0; i < 200; i++) Market.Settle(g);
+            Check(g.MarketStock(ResourceType.Steel) == Market.OpeningStock, "and it never runs itself below what it opened with");
+
+            // ── the automatic rule ──
+            (g, me, home) = World();
+            me.HasMarket = true;
+            me.Steel = 100; me.Oil = 100; me.Gold = 0;
+            me.MarketCeiling[ResourceType.Steel] = 40;
+            double expected = Market.SellPrice(g, ResourceType.Steel) * 60;
+            g.NextTurn(); g.NextTurn();
+            Check(me.Steel == 40 && me.Oil == 100 && me.Gold == 3 + (int)Math.Floor(expected + 1e-9),
+                $"with a ceiling of 40, the 60 steel over it is sold at the start of the turn (for {expected:0.#} gold); oil, with no ceiling, is left alone");
+            Check(g.ProductionMessages.Any(m => m.Contains("Market: sold 60 steel for")), "and the player is told what was sold");
+            g.NextTurn(); g.NextTurn();
+            Check(me.Steel == 40 && g.ProductionMessages.Count(m => m.Contains("Market: sold")) == 1, "with nothing over the ceiling nothing is sold and nothing is said");
+
+            var (h, broke, _) = World();
+            broke.HasMarket = true;
+            for (int i = 0; i < 30; i++) Place(h, new Tank(), 0, 6 + i % 15, 1 + i / 15);   // homeless: far more upkeep than a city's gold
+            broke.Gold = 0; broke.Steel = 600;
+            broke.MarketCeiling[ResourceType.Steel] = 0;
+            h.NextTurn(); h.NextTurn();
+            Check(!broke.InDeficit && broke.Steel == 0, "the surplus is sold before the troops are paid, so it can meet the bill");
+
+            // ── the computer players ──
+            (g, me, home) = World();
+            rival = g.Players[1];
+            rival.HasMarket = true;
+            Market.AiSetCeilings(rival);
+            Check(rival.MarketCeiling[ResourceType.Steel] == Market.AiCeiling(ResourceType.Steel) && rival.MarketCeiling.Count == Market.Traded.Length,
+                "a computer player with a market sets a ceiling for each resource");
+            rival.Gold = 100; rival.Steel = 0; rival.Oil = 50;
+            Market.AiBuyShortfalls(g, rival);
+            Check(rival.Steel > 0 && rival.Oil == 50 && rival.Gold < 100, $"short of steel with gold to spare, it buys some ({rival.Steel}) and leaves the oil it has enough of");
+            rival.Gold = 20; rival.Steel = 0;
+            Market.AiBuyShortfalls(g, rival);
+            Check(rival.Steel == 0 && rival.Gold == 20, "it does not spend its last gold on it");
+
+            // ── Market Watch ──
+            (g, me, home) = World();
+            g.TurnNumber = 10;
+            g.GatherNews(0);
+            List<string> news = NewsDesk.Compose(g, 0, new Random(2));
+            bool quietAtFirst = !news.Any(n => n.Contains("Market Watch"));
+            g.Players[1].Steel = 600;                    // a glut
+            g.TurnNumber = 12;
+            g.GatherNews(0);
+            bool tooSoon = !NewsDesk.Compose(g, 0, new Random(2)).Any(n => n.Contains("Market Watch"));
+            g.TurnNumber = 10 + Game.MarketWatchGap;
+            g.GatherNews(0);
+            news = NewsDesk.Compose(g, 0, new Random(2));
+            string watch = news.FirstOrDefault(n => n.Contains("Market Watch")) ?? "";
+            Check(quietAtFirst && tooSoon && watch.StartsWith("ENN Market Watch: steel ") && watch.Contains("down") && watch.Contains("Oil") && watch.Contains("steady") && watch.Contains("Uranium"),
+                $"ENN reports when a price has moved, and no sooner than {Game.MarketWatchGap} turns after the last: \"{watch}\"");
+            g.TurnNumber += Game.MarketWatchGap;
+            g.GatherNews(0);
+            Check(!NewsDesk.Compose(g, 0, new Random(2)).Any(n => n.Contains("Market Watch")), "with prices unmoved since, it says nothing more");
+        }
+
         private static void BuildingSapperStandsSentry()
         {
             Game game = TwoIslands();
@@ -1773,14 +1933,15 @@ namespace EmpireGame
             home.Population = 200;
 
             int life = home.MaxLife, sight = home.VisionRange;
-            CivicUpgrades.BuyFortify(home);
-            CivicUpgrades.BuyWatchtower(home);
+            me.AddResource(ResourceType.Steel, 60);   // walls, a tower and two repairs below all take steel
+            CivicUpgrades.BuyFortify(me, home);
+            CivicUpgrades.BuyWatchtower(me, home);
             Check(home.MaxLife == life + 5 && home.VisionRange == sight + 1, "Fortify adds 5 life and Watchtower 1 tile of sight");
 
             double gold = me.GetResourceIncome(g.Map)[ResourceType.Gold];
             CivicUpgrades.BuyTreasury(home);
             Check(me.GetResourceIncome(g.Map)[ResourceType.Gold] == gold + 1, "Treasury adds 1 gold a round");
-            Check(!CivicUpgrades.BuyTreasury(home) && !CivicUpgrades.BuyFortify(home), "an upgrade cannot be bought twice at one structure");
+            Check(!CivicUpgrades.BuyTreasury(home) && !CivicUpgrades.BuyFortify(me, home), "an upgrade cannot be bought twice at one structure");
 
             // Housing has to pay for itself in a reasonable time
             Game a = TwoIslands(), b = TwoIslands();
@@ -1812,12 +1973,12 @@ namespace EmpireGame
             home.Population = 100;
             home.Life = 10;
             home.LastAttackedTurn = g.TurnNumber;
-            Check(!CivicUpgrades.Repair(home, g.TurnNumber) && home.Life == 10 && home.Population == 100, "Repair is refused while the structure is under attack, and costs nothing");
-            Check(!CivicUpgrades.Repair(home, g.TurnNumber + 1), "and on the round after the hit");
-            Check(CivicUpgrades.Repair(home, g.TurnNumber + 2) && home.Life == 10 + CivicUpgrades.RepairAmount,
+            Check(!CivicUpgrades.Repair(me, home, g.TurnNumber) && home.Life == 10 && home.Population == 100, "Repair is refused while the structure is under attack, and costs nothing");
+            Check(!CivicUpgrades.Repair(me, home, g.TurnNumber + 1), "and on the round after the hit");
+            Check(CivicUpgrades.Repair(me, home, g.TurnNumber + 2) && home.Life == 10 + CivicUpgrades.RepairAmount,
                 $"after that it restores {CivicUpgrades.RepairAmount} life, not all of it");
             home.Life = home.MaxLife - 3;
-            CivicUpgrades.Repair(home, g.TurnNumber + 2);
+            CivicUpgrades.Repair(me, home, g.TurnNumber + 2);
             Check(home.Life == home.MaxLife, "and never past full");
         }
 
@@ -1831,6 +1992,7 @@ namespace EmpireGame
                 city.Population = populace;
                 Player ai = game.Players[1];
                 ai.Personality = new AIPersonality("Test", style);
+                ai.Steel = 20;   // walls and towers take steel as well as hands
                 foreach (Player p in game.Players) p.UpdateVision(game.Map);
                 game.CurrentPlayerIndex = 1;
                 new AIController(game).ExecuteAITurn(ai);
@@ -2308,6 +2470,10 @@ namespace EmpireGame
             human.UnitsLostToPlayer[1] = 3;
             human.AggressionLevelTowardsPlayer[2] = 4;
             human.ResourceAccumulators[ResourceType.Steel] = 0.75;
+            human.HasMarket = true;
+            human.MarketCeiling[ResourceType.Steel] = 40;
+            human.MarketCeiling[ResourceType.Uranium] = 3;
+            game.MarketPool[ResourceType.Oil] = 77;
             foreach (Player player in game.Players) player.UpdateVision(game.Map);
 
             var log = new MessageLog();
