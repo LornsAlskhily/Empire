@@ -47,6 +47,7 @@ namespace EmpireGame
             Section("A building sapper stands sentry", BuildingSapperStandsSentry);
             Section("Civic upgrades do what they say, and no more", CivicUpgradeEffects);
             Section("The AI buys civic upgrades", AiCivicUpgrades);
+            Section("Civic upgrades say what they do", CivicUpgradesSayWhatTheyDo);
             Section("A unit on a route uses its whole move", RouteProgress);
             Section("Patrolling aircraft refuel", PatrolRefuelling);
             Section("A patrol visits each waypoint in turn", PatrolVisitsEachWaypoint);
@@ -1511,6 +1512,53 @@ namespace EmpireGame
             }
             Check(quietVoices > 50 && quietFiller > 200 && quietVoices + quietFiller == 400,
                 $"a quiet stretch's item is sometimes a commentator's ({quietVoices}) and more often the network's own ({quietFiller})");
+        }
+
+
+        private static void CivicUpgradesSayWhatTheyDo()
+        {
+            Game game = Plain(20, 8);
+            Player me = game.Players[0];
+            var city = (City)AddCity(game, 0, 5, 4);
+            AddCity(game, 1, 18, 6);
+            city.Population = 400;
+            var army = Place(game, new Army(), 0, 4, 4);
+            var tank = Place(game, new Tank(), 0, 6, 4);
+
+            double production = city.ProductionBonus, growth = city.GrowthBonus;
+            int life = city.MaxLife, vision = city.VisionRange, gold = city.GoldBonus, armyLife = army.MaxLife, tankLife = tank.MaxLife;
+            me.AddResource(ResourceType.Steel, 50);
+
+            bool bought = CivicUpgrades.BuyIndustry(city) && CivicUpgrades.BuyFortify(city) && CivicUpgrades.BuyWatchtower(city)
+                          && CivicUpgrades.BuyHousing(city) && CivicUpgrades.BuyTreasury(city)
+                          && CivicUpgrades.BuyMilitary1(me, city) && CivicUpgrades.BuyMilitary2(me, city);
+            Check(bought, "(set-up) every one-time upgrade can be bought by a rich city");
+
+            Check(CivicUpgrades.EffectIndustry.Contains("12.5%") && Math.Abs(city.ProductionBonus - production - 0.125) < 1e-9,
+                $"Industry says \"{CivicUpgrades.EffectIndustry}\" and adds exactly that");
+            Check(CivicUpgrades.EffectFortify.Contains("+5") && city.MaxLife == life + 5, $"Fortify says \"{CivicUpgrades.EffectFortify}\" and does");
+            Check(CivicUpgrades.EffectWatchtower.Contains("1 tile") && city.VisionRange == vision + 1, $"Watchtower says \"{CivicUpgrades.EffectWatchtower}\" and does");
+            Check(CivicUpgrades.EffectHousing.Contains("+0.5") && Math.Abs(city.GrowthBonus - growth - 0.5) < 1e-9, $"Housing says \"{CivicUpgrades.EffectHousing}\" and does");
+            Check(CivicUpgrades.EffectTreasury.Contains("+1 gold") && city.GoldBonus == gold + 1, $"Treasury says \"{CivicUpgrades.EffectTreasury}\" and does");
+            Check(CivicUpgrades.EffectMilitary1.Contains("+1 life") && CivicUpgrades.EffectMilitary1.Contains("Army") && army.MaxLife == armyLife + 1,
+                $"Military I says \"{CivicUpgrades.EffectMilitary1}\" and does");
+            Check(CivicUpgrades.EffectMilitary2.Contains("+1 life") && CivicUpgrades.EffectMilitary2.Contains("Tank") && tank.MaxLife == tankLife + 1,
+                $"Military II says \"{CivicUpgrades.EffectMilitary2}\" and does");
+            Check(CivicUpgrades.EffectRepair.Contains(CivicUpgrades.RepairAmount.ToString()) && CivicUpgrades.EffectHydrogenBomb.Contains(Game.HydrogenBombDamage.ToString()),
+                $"Repair and the hydrogen bomb quote the engine's own figures: \"{CivicUpgrades.EffectRepair}\"; \"{CivicUpgrades.EffectHydrogenBomb}\"");
+
+            var every = new[]
+            {
+                CivicUpgrades.EffectIndustry, CivicUpgrades.EffectFortify, CivicUpgrades.EffectWatchtower, CivicUpgrades.EffectHousing,
+                CivicUpgrades.EffectTreasury, CivicUpgrades.EffectMilitary1, CivicUpgrades.EffectMilitary2, CivicUpgrades.EffectHighTechnology,
+                CivicUpgrades.EffectHydrogenBomb, CivicUpgrades.EffectConscript, CivicUpgrades.EffectRepair
+            };
+            Check(every.All(e => !string.IsNullOrWhiteSpace(e)) && every.Distinct().Count() == 11 && every.All(e => e.Length <= 60),
+                "all eleven upgrades have a description, each different and short enough for its button");
+
+            Check(NewsDesk.Welcome("Hannibal") == "Welcome Emperor Hannibal, your future is in your hands. This is ENN."
+                  && NewsDesk.Welcome("  ").Contains("Emperor Commander"),
+                "ENN's first words in a new game: \"" + NewsDesk.Welcome("Hannibal") + "\"");
         }
 
         private static void BuildingSapperStandsSentry()

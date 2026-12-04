@@ -980,19 +980,30 @@
 
                                 <!-- Slide-out content -->
                                 <Border x:Name="CivicUpgradesContainer" ClipToBounds="True" MaxHeight="0">
-                                    <WrapPanel Margin="0,8,0,2">
-                                        <Button x:Name="UpgIndustryButton" Margin="2" Click="UpgIndustry_Click"/>
-                                        <Button x:Name="UpgFortifyButton" Margin="2" Click="UpgFortify_Click"/>
-                                        <Button x:Name="UpgWatchtowerButton" Margin="2" Click="UpgWatchtower_Click"/>
-                                        <Button x:Name="UpgHousingButton" Margin="2" Click="UpgHousing_Click"/>
-                                        <Button x:Name="UpgTreasuryButton" Margin="2" Click="UpgTreasury_Click"/>
-                                        <Button x:Name="UpgMilitary1Button" Margin="2" Click="UpgMilitary1_Click"/>
-                                        <Button x:Name="UpgMilitary2Button" Margin="2" Click="UpgMilitary2_Click"/>
-                                        <Button x:Name="UpgHighTechButton" Margin="2" Click="UpgHighTech_Click"/>
-                                        <Button x:Name="UpgHydrogenBombButton" Margin="2" Click="UpgHydrogenBomb_Click"/>
-                                        <Button x:Name="UpgConscriptButton" Margin="2" Click="UpgConscript_Click"/>
-                                        <Button x:Name="UpgRepairButton" Margin="2" Click="UpgRepair_Click"/>
-                                    </WrapPanel>
+                                    <!-- One upgrade to a row: its name and price, what it does, and, when it
+                                         cannot be bought, why not (MakeUpgradeContent). -->
+                                    <StackPanel Margin="0,8,0,2">
+                                        <StackPanel.Resources>
+                                            <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                                <Setter Property="Margin" Value="0,2"/>
+                                                <Setter Property="Padding" Value="8,5"/>
+                                                <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                                <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+                                            </Style>
+                                        </StackPanel.Resources>
+                                        <Button x:Name="UpgIndustryButton" Click="UpgIndustry_Click"/>
+                                        <Button x:Name="UpgFortifyButton" Click="UpgFortify_Click"/>
+                                        <Button x:Name="UpgWatchtowerButton" Click="UpgWatchtower_Click"/>
+                                        <Button x:Name="UpgHousingButton" Click="UpgHousing_Click"/>
+                                        <Button x:Name="UpgTreasuryButton" Click="UpgTreasury_Click"/>
+                                        <Button x:Name="UpgMilitary1Button" Click="UpgMilitary1_Click"/>
+                                        <Button x:Name="UpgMilitary2Button" Click="UpgMilitary2_Click"/>
+                                        <Button x:Name="UpgHighTechButton" Click="UpgHighTech_Click"/>
+                                        <Button x:Name="UpgHydrogenBombButton" Click="UpgHydrogenBomb_Click"/>
+                                        <Button x:Name="UpgConscriptButton" Click="UpgConscript_Click"/>
+                                        <Button x:Name="UpgRepairButton" Click="UpgRepair_Click"/>
+                                    </StackPanel>
                                 </Border>
                             </StackPanel>
                         </Border>

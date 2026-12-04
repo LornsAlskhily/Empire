@@ -115,6 +115,10 @@ public static class NewsDesk
         return item;
     }
 
+    /// <summary>The first thing on the ticker in a new game.</summary>
+    public static string Welcome(string commanderName) =>
+        $"Welcome Emperor {(string.IsNullOrWhiteSpace(commanderName) ? "Commander" : commanderName.Trim())}, your future is in your hands. This is ENN.";
+
     private static string Pick(string[] lines, Random random) => lines[random.Next(lines.Length)];
 
     private static string Name(Game game, int playerId)

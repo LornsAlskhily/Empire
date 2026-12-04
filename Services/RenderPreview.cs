@@ -191,6 +191,27 @@ namespace EmpireGame
             target.Render(backdrop);
             target.Render(root);
             Save(target, path);
+
+            // The civic upgrades list is far down a scrolling panel and does not show in the
+            // window still, so it gets one of its own
+            if (showStructure)
+            {
+                System.Windows.FrameworkElement list = window.PreviewCivicUpgrades;
+                int width = (int)Math.Ceiling(list.ActualWidth) + 24, height = (int)Math.Ceiling(list.ActualHeight) + 24;
+                if (width > 24 && height > 24)
+                {
+                    var picture = new System.Windows.Media.DrawingVisual();
+                    using (var context = picture.RenderOpen())
+                    {
+                        context.DrawRectangle(new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(22, 30, 46)), null, new System.Windows.Rect(0, 0, width, height));
+                        context.DrawRectangle(new System.Windows.Media.VisualBrush(list) { Stretch = System.Windows.Media.Stretch.None }, null,
+                            new System.Windows.Rect(12, 12, list.ActualWidth, list.ActualHeight));
+                    }
+                    var civic = new RenderTargetBitmap(width, height, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+                    civic.Render(picture);
+                    Save(civic, Path.Combine(Path.GetDirectoryName(path), "civic_upgrades.png"));
+                }
+            }
         }
 
         // Every icon in Themes/Icons.xaml on one sheet, with its key underneath.

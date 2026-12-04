@@ -168,7 +168,9 @@ lines keyed by `Topic`: Biff Upton (environment), Carly Feeble (humanity), Alber
 (science, a double act) and Gen. George Pattoff, Ret. (fighting). Add a line under the topic it answers; a
 commentator has lines only for topics they would speak on. When `QuietGap` (3) turns pass with nothing on the
 ticker (`Game.LastNewsTurn`), one item of fluff runs and the count starts again: `NewsDesk.QuietItems` (36) or
-a commentator's quiet-turn line, with no item repeated inside 24. `MainWindow.ShowNews` logs each headline and plays it on `NewsBar`, which is shown
+a commentator's quiet-turn line, with no item repeated inside 24. A new game opens with `NewsDesk.Welcome` ("Welcome Emperor <name>, ..."), put on the ticker by
+`MainWindow.Announce` once the window is laid out; a loaded game does not get it.
+`MainWindow.ShowNews` logs each headline and plays it on `NewsBar`, which is shown
 only while there is one to read. Each headline crawls in from the right, across and out at the left at
 `NewsPixelsPerSecond` (100; 150 was too fast to read). The crawl is wanted: a headline that stood still was
 tried and lost the look of a news ticker. The text is moved by a render transform over a `BitmapCache`, never by
@@ -198,7 +200,11 @@ points that were set deliberately: Housing costs 15 so that +0.5 a round pays fo
 restores `RepairAmount` (20), not everything, and is refused while the structure is under attack (`CanRepair`,
 the same rule natural healing follows). The AI (`HandleCivicUpgrades`) buys one upgrade per structure per turn
 from a per-playstyle list and saves for a one-time upgrade before conscripting. The effects and the AI's
-purchases are checked in `--self-test`.
+purchases are checked in `--self-test`. What each upgrade does is written once, as `CivicUpgrades.Effect...`,
+from the same constants the `Buy...` methods apply, and shown on its button: name and price, the effect, and
+when it cannot be bought the reason in orange (`MainWindow.RefreshCivicUpgrades`, `MakeUpgradeContent`). A new
+upgrade needs an `Effect` string and a row there. The buttons fill their row because the theme's button
+template binds its content alignment (`HorizontalContentAlignment`) instead of centring unconditionally.
 
 **Next Unit and planned routes**: `Game.UnitsToVisit(player)` is the one list the Next Unit button, its count
 and Space step through. A unit with an automatic order (`Game.HasPlannedRoute`: waypoint, patrol, return to
