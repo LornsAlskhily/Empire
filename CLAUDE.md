@@ -182,6 +182,17 @@ tried and lost the look of a news ticker. The text is moved by a render transfor
 `Canvas.Left`: moving the element re-laid the text out every frame and snapped the glyphs to whole pixels, which
 made the crawl judder. `Game.News` is a field, not saved.
 
+**Terrain rules**: a unit's own `CanMoveOn` is enforced in exactly two places, `Tile.CanUnitEnter` and
+`Tile.GetMovementCost` (which returns `double.MaxValue`), through `Tile.LandUnitMayStand`. That is what keeps
+Tanks, Artillery and Anti-Aircraft off mountains; foot units cross them for 3. A tile with a structure waives the
+rule (there is a road in). Until a whole-game playthrough showed tanks on mountains, `CanMoveOn` was declared on
+every unit and asked by nothing, and the self-test that seemed to cover it only called `CanMoveOn` itself. Path
+finding, routes, the AI's steps and placement beside a structure all go through those two methods; anything new
+that moves or places a unit must too. A routed unit whose saved path crosses ground it may not enter drops the
+path and plans again. Attacking is priced separately, by `Tile.GetAttackCost`: a tank may attack an enemy on a
+mountain for the 3 the ground costs, and stays where it was after a win. Use it, not `GetMovementCost`, for the
+cost of an attack, or vehicles can no longer touch anything on a mountain.
+
 **Aircraft paths**: `Map.FindPath` returns `Map.StraightLine` for an `AirUnit` with no search, because no tile
 costs an aircraft more than 1 or refuses it. If aircraft are ever given something to avoid, that shortcut has to
 go back to the search.
@@ -265,7 +276,8 @@ It writes `playthrough.txt` (each anomaly once, with its first round and count) 
 two games repeat the first two with `Upkeep.Suspended`, to tell what upkeep changes. It runs the rules, not the
 window: the move, attack and capture code in `MainWindow` is not exercised. Fights are not seeded, so two runs
 differ. An anomaly is a question; check the code before treating it as a defect. Known and benign: a destroyed
-mine stays listed until the round's mechanics remove it; an unrevealed spy shares tiles with enemy units.
+mine stays listed until the round's mechanics remove it; an unrevealed spy shares tiles with enemy units and
+stands in enemy cities.
 
 **Sapper building**: Sappers construct Bases and Bridges over multiple turns via `Game.ProcessSapperBuilding()` — check here when changing construction rules. Starting either build puts the sapper on sentry (`Sapper.StartBuildingBase` / `StartBuildingBridge`), so Next Unit passes it by and it wakes if an enemy comes into view; waking does not stop the build, and `ResetBuild` (Cancel Build) wakes it. Because Next Unit no longer reaches it, a click on the map must be able to select a building sapper — do not filter it out of the click selection again.
 
