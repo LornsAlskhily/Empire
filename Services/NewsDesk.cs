@@ -31,39 +31,27 @@ public class NewsEvent
 /// The Enterprise News Network: turns a turn's NewsEvents into the headlines the human
 /// player sees. No window code, so the wording and the rules can be tested.
 ///
-/// The ticker shows only when there is news. Canned colour is used sparingly: as a
-/// sign-off on some real headlines, and as a quiet-turn item no more often than every
-/// QuietGap turns. A ticker that always has something to say is one the player learns
-/// not to read.
+/// The ticker shows only when there is news. Colour is used sparingly: one of the
+/// commentators (NewsCommentators) is brought on after some headlines, never more than
+/// MostComments in one turn's news. When QuietGap turns have gone by with nothing to
+/// report, one item of fluff runs (QuietItems, or a commentator's quiet-turn line), and
+/// then the count starts again.
 /// </summary>
 public static class NewsDesk
 {
-    /// <summary>Turns between quiet-turn items, at the least.</summary>
-    public const int QuietGap = 8;
+    /// <summary>Turns with nothing on the ticker before an item of fluff is run.</summary>
+    public const int QuietGap = 3;
 
     private static readonly string[] Openers =
     {
         "ENN reports", "This just in from ENN:", "ENN can confirm", "Breaking on ENN:", "ENN correspondents report"
     };
 
-    private static readonly string[] DefeatSignOffs =
-    {
-        "Analysts call it \"a learning experience.\"",
-        "A spokesman described the withdrawal as \"entirely planned.\"",
-        "Markets were unmoved.",
-        "The Commander's office declined to comment.",
-        "Experts recommend bringing more next time."
-    };
+    /// <summary>Commentators heard in one turn's news, at the most. A hydrogen bomb always gets one.</summary>
+    public const int MostComments = 2;
 
-    private static readonly string[] VictorySignOffs =
-    {
-        "Crowds gathered in the capital.",
-        "Recruiting offices report long queues.",
-        "The opposition called the result \"regrettable.\"",
-        "Medals are being struck as we speak."
-    };
-
-    private static readonly string[] QuietItems =
+    /// <summary>The network's own fluff, for a quiet stretch. The commentators have more of their own.</summary>
+    public static readonly string[] QuietItems =
     {
         "ENN weather: clear skies over the front, with a chance of artillery by evening.",
         "ENN business: steel futures are up on rumours of somebody, somewhere, building tanks.",
@@ -72,8 +60,60 @@ public static class NewsDesk
         "ENN opinion: is it time the generals looked at a map? Our panel is divided.",
         "ENN travel: border crossings remain closed until further notice. They have been closed for some time.",
         "ENN science: boffins say uranium is \"probably fine\" to keep in the shed.",
-        "ENN reminds viewers that sappers are people too."
+        "ENN reminds viewers that sappers are people too.",
+        "ENN weather: fog over the lowlands, lifting by noon to reveal more fog.",
+        "ENN business: gold holds steady. Nobody will say where it is being held.",
+        "ENN sport: the army beat the navy at chess. The navy disputes the map.",
+        "ENN traffic: delays on all roads east. A column of tanks has the right of way and knows it.",
+        "ENN culture: the national orchestra has lost its brass section to the munitions drive.",
+        "ENN reports the price of boots has doubled. Left boots remain cheaper.",
+        "ENN farming: a record harvest is expected, provided nobody parks on it.",
+        "ENN notes the anniversary of the last peace conference. Refreshments were served.",
+        "ENN health: doctors advise against standing near artillery. The study took three years.",
+        "ENN lost and found: one bridge, last seen spanning a river. Sappers are helping with enquiries.",
+        "ENN education: schools reopen this week. Geography lessons have been revised again.",
+        "ENN consumer watch: tinned rations rated \"edible\" by a panel of people who had no choice.",
+        "ENN horoscopes: Aries, avoid open ground. Everyone else, likewise.",
+        "ENN technology: a new satellite can read a newspaper from orbit. It prefers the sports pages.",
+        "ENN reports a spy has been found in the capital. He was asking for directions.",
+        "ENN gardening: now is the time to plant. Check for mines first.",
+        "ENN shipping forecast: seas moderate, submarines occasional, visibility none of your business.",
+        "ENN poll: nine in ten citizens support the war effort. The tenth has been located.",
+        "ENN motoring: the new tank does four miles to the gallon. Critics call it thirsty; crews call it home.",
+        "ENN history corner: on this day, nothing happened. Historians are grateful.",
+        "ENN aviation: all flights are on time. All flights are military.",
+        "ENN reports the miners have struck. Oil, that is. Production continues.",
+        "ENN property: charming base, sea views, needs some work. Shipyard included.",
+        "ENN correction: yesterday's map was printed upside down. The front has not moved.",
+        "ENN obituaries are running late. We apologise for the backlog.",
+        "ENN finance: the treasury says reserves are \"adequate\". It said the same last time.",
+        "ENN food: this week's recipe is soup. Next week's recipe is also soup.",
+        "ENN reports a general has retired to write his memoirs. Three chapters are classified."
     };
+
+    // The fluff run lately, so an item does not come round again for a long while
+    private static readonly Queue<string> recentFluff = new Queue<string>();
+    private const int FluffRemembered = 24;
+
+    /// <summary>
+    /// One item for a quiet stretch: the network's own or a commentator's, each line with
+    /// the same chance, and none that has run in the last FluffRemembered.
+    /// </summary>
+    public static string Fluff(Random random)
+    {
+        string item = null;
+        for (int tries = 0; tries < 40; tries++)
+        {
+            int own = QuietItems.Length, guests = NewsCommentators.QuietLineCount;
+            item = random.Next(own + guests) < own
+                ? Pick(QuietItems, random)
+                : NewsCommentators.Comment(NewsCommentators.Topic.QuietTurn, random) ?? Pick(QuietItems, random);
+            if (!recentFluff.Contains(item)) break;
+        }
+        recentFluff.Enqueue(item);
+        while (recentFluff.Count > FluffRemembered) recentFluff.Dequeue();
+        return item;
+    }
 
     private static string Pick(string[] lines, Random random) => lines[random.Next(lines.Length)];
 
@@ -108,8 +148,8 @@ public static class NewsDesk
 
     /// <summary>
     /// The headlines for everything in the queue, which it empties. Battles between the
-    /// same two sides with the same winner are told as one story. With no news, and none
-    /// of the quiet kind for QuietGap turns, one canned item.
+    /// same two sides with the same winner are told as one story. With nothing on the
+    /// ticker for QuietGap turns, one item of fluff.
     /// </summary>
     public static List<string> Compose(Game game, int humanId, Random random = null)
     {
@@ -122,23 +162,62 @@ public static class NewsDesk
         }
 
         var headlines = new List<string>();
+        int comments = 0;
 
-        foreach (var story in events.Where(e => e.Kind == NewsKind.Battle).GroupBy(e => (e.ActorId, e.SubjectId)))
-            headlines.Add(Battle(game, humanId, story.ToList(), random));
-
-        foreach (NewsEvent item in events.Where(e => e.Kind != NewsKind.Battle))
+        // After a headline, sometimes, one of the commentators: always for a hydrogen
+        // bomb, otherwise about one headline in two, and no more than MostComments a turn
+        void Add(string headline, NewsCommentators.Topic? topic)
         {
-            string line = Other(game, humanId, item, random);
-            if (line != null) headlines.Add(line);
+            if (headline == null) return;
+            bool must = topic == NewsCommentators.Topic.HydrogenBomb;
+            if (topic.HasValue && (must || (comments < MostComments && random.Next(2) == 0)))
+            {
+                string remark = NewsCommentators.Comment(topic.Value, random);
+                if (remark != null)
+                {
+                    headline += " " + remark;
+                    comments++;
+                }
+            }
+            headlines.Add(headline);
         }
 
-        if (headlines.Count == 0 && game.TurnNumber > 5 && game.TurnNumber - game.LastQuietNewsTurn >= QuietGap)
+        foreach (var story in events.Where(e => e.Kind == NewsKind.Battle).GroupBy(e => (e.ActorId, e.SubjectId)))
         {
-            game.LastQuietNewsTurn = game.TurnNumber;
-            headlines.Add(Pick(QuietItems, random));
+            NewsEvent first = story.First();
+            NewsCommentators.Topic? topic = first.ActorId < 0 ? (NewsCommentators.Topic?)null
+                : first.SubjectId == humanId ? NewsCommentators.Topic.BattleLost : NewsCommentators.Topic.BattleWon;
+            Add(Battle(game, humanId, story.ToList(), random), topic);
+        }
+
+        foreach (NewsEvent item in events.Where(e => e.Kind != NewsKind.Battle))
+            Add(Other(game, humanId, item, random), TopicOf(item.Kind));
+
+        // Real news restarts the count. With none for QuietGap turns, one item of fluff,
+        // which restarts it too: fluff every QuietGap turns of quiet, never beside real news.
+        if (headlines.Count > 0)
+            game.LastNewsTurn = game.TurnNumber;
+        else if (game.TurnNumber - game.LastNewsTurn >= QuietGap)
+        {
+            game.LastNewsTurn = game.TurnNumber;
+            headlines.Add(Fluff(random));
         }
         return headlines;
     }
+
+    private static NewsCommentators.Topic? TopicOf(NewsKind kind) => kind switch
+    {
+        NewsKind.StructureCaptured => NewsCommentators.Topic.CityFallen,
+        NewsKind.StructureDestroyed => NewsCommentators.Topic.CityDestroyed,
+        NewsKind.PlayerEliminated => NewsCommentators.Topic.PowerEliminated,
+        NewsKind.HydrogenBomb => NewsCommentators.Topic.HydrogenBomb,
+        NewsKind.SiegeDeclared => NewsCommentators.Topic.SiegeDeclared,
+        NewsKind.SiegeLifted => NewsCommentators.Topic.SiegeLifted,
+        NewsKind.Deficit => NewsCommentators.Topic.Deficit,
+        NewsKind.Recovered => NewsCommentators.Topic.Recovered,
+        NewsKind.AircraftLost => NewsCommentators.Topic.AircraftLost,
+        _ => null
+    };
 
     private static string Battle(Game game, int humanId, List<NewsEvent> fights, Random random)
     {
@@ -160,7 +239,6 @@ public static class NewsDesk
             ? $"{opener} {loser} has lost {battles} to {winner}. {Capital(lost)}."
             : $"{opener} {winner} has won {battles} against {loser}. {Capital(lost)}.";
         if (promoted.Length > 0) body += " " + promoted;
-        else if (random.Next(3) == 0) body += " " + Pick(humanLost ? DefeatSignOffs : VictorySignOffs, random);
         return body;
     }
 

@@ -161,12 +161,19 @@ the fight off), a hydrogen bomb, an aircraft out of fuel. Changes of state are f
 which compares cities and bases, sieges, eliminations and the human's deficit with last time; structures are
 captured in half a dozen places and none of them needs a line. `NewsDesk.Compose` drains the queue, drops what
 the human may not know (other powers' battles; captures, eliminations and hydrogen bombs are world news),
-merges a turn's fights between the same two into one headline, and with no news runs a canned item at most
-every `QuietGap` (8) turns. `MainWindow.ShowNews` logs each headline and plays it on `NewsBar`, which is shown
-only while there is one to read. A headline that fits the bar stands still for a reading time; one that does not
-stands, slides left until its end is in view, and stands again. The text is moved by a render transform over a
-`BitmapCache`, never by `Canvas.Left`: moving the element re-laid the text out every frame and snapped the glyphs
-to whole pixels, which made the crawl judder. `Game.News` is a field, not saved.
+merges a turn's fights between the same two into one headline, and brings a commentator on after about half
+the headlines (always after a hydrogen bomb, never more than `MostComments`, 2, in one turn's news). The four
+commentators are in `Services/NewsCommentators.cs`, each with a voice described at the top of that file and
+lines keyed by `Topic`: Biff Upton (environment), Carly Feeble (humanity), Albert Sagen and Mindy Curie
+(science, a double act) and Gen. George Pattoff, Ret. (fighting). Add a line under the topic it answers; a
+commentator has lines only for topics they would speak on. When `QuietGap` (3) turns pass with nothing on the
+ticker (`Game.LastNewsTurn`), one item of fluff runs and the count starts again: `NewsDesk.QuietItems` (36) or
+a commentator's quiet-turn line, with no item repeated inside 24. `MainWindow.ShowNews` logs each headline and plays it on `NewsBar`, which is shown
+only while there is one to read. Each headline crawls in from the right, across and out at the left at
+`NewsPixelsPerSecond` (100; 150 was too fast to read). The crawl is wanted: a headline that stood still was
+tried and lost the look of a news ticker. The text is moved by a render transform over a `BitmapCache`, never by
+`Canvas.Left`: moving the element re-laid the text out every frame and snapped the glyphs to whole pixels, which
+made the crawl judder. `Game.News` is a field, not saved.
 
 **Aircraft paths**: `Map.FindPath` returns `Map.StraightLine` for an `AirUnit` with no search, because no tile
 costs an aircraft more than 1 or refuses it. If aircraft are ever given something to avoid, that shortcut has to
