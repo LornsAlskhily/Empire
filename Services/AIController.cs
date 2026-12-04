@@ -75,6 +75,7 @@ namespace EmpireGame
             HandleSappers(aiPlayer);          // base/bridge construction has priority…
             HandleSapperDisruption(aiPlayer); // …idle sappers then go after enemy supply lines
             HandleCivicUpgrades(aiPlayer);
+            game.RemoveDestroyedMines();      // whatever way one was destroyed this turn
             game.CheckForEliminatedPlayers();
         }
 
@@ -1669,6 +1670,11 @@ namespace EmpireGame
                         messageCallback?.Invoke($"💥 {unitOwnerName}'s {unit.GetName()} destroyed {sOwnerName}'s {nextTile.Structure.GetName()}!", MessageType.Combat);
                     else
                         messageCallback?.Invoke($"💥 {unitOwnerName}'s {unit.GetName()} attacked {sOwnerName}'s {nextTile.Structure.GetName()} ({nextTile.Structure.Life}/{nextTile.Structure.MaxLife} HP)", MessageType.Combat);
+
+                    // A mine brought to nothing is gone now, as it is when the player destroys
+                    // one. Left for the end of the round it stayed on the map, at 0 life, in
+                    // its owner's list, through every other player's turn.
+                    game.RemoveDestroyedMines();
 
                     // Attacking ends the move — zero movementLeft so the final
                     // assignment below doesn't hand the movement back.
