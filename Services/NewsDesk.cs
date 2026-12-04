@@ -5,7 +5,7 @@ using System.Linq;
 public enum NewsKind
 {
     Battle, StructureCaptured, StructureDestroyed, PlayerEliminated, HydrogenBomb,
-    SiegeDeclared, SiegeLifted, Deficit, Recovered, AircraftLost
+    SiegeDeclared, SiegeLifted, Deficit, Recovered, AircraftLost, MarketWatch
 }
 
 /// <summary>
@@ -25,6 +25,9 @@ public class NewsEvent
     public string Promotion;                // "Veteran" or "Elite" when the winner was promoted
     public string Place;                    // a structure's name
     public bool Retracted;                  // a fight the player broke off: it did not happen
+
+    // Market Watch: each traded resource's price now, and when Market Watch last ran
+    public List<(ResourceType Resource, double Now, double Before)> Prices;
 }
 
 /// <summary>
@@ -146,7 +149,8 @@ public static class NewsDesk
         !item.Retracted && item.Kind switch
         {
             NewsKind.Battle => item.ActorId == humanId || item.SubjectId == humanId,
-            NewsKind.StructureCaptured or NewsKind.StructureDestroyed or NewsKind.PlayerEliminated or NewsKind.HydrogenBomb => true,
+            NewsKind.StructureCaptured or NewsKind.StructureDestroyed or NewsKind.PlayerEliminated or NewsKind.HydrogenBomb
+                or NewsKind.MarketWatch => true,
             _ => item.SubjectId == humanId
         };
 
@@ -246,6 +250,20 @@ public static class NewsDesk
         return body;
     }
 
+    /// <summary>"ENN Market Watch: steel 0.62 gold, up 24%. Oil 0.75, steady. Uranium 3.10, down 22%."</summary>
+    public static string MarketWatch(NewsEvent item)
+    {
+        var parts = new List<string>();
+        foreach (var (resource, now, before) in item.Prices ?? new List<(ResourceType, double, double)>())
+        {
+            double change = before > 0 ? (now - before) / before : 0;
+            string move = Math.Abs(change) < 0.05 ? "steady" : $"{(change > 0 ? "up" : "down")} {Math.Abs(change):P0}";
+            string name = Capital(Market.Name(resource));
+            parts.Add(parts.Count == 0 ? $"{name.ToLowerInvariant()} {now:0.00} gold a unit, {move}" : $"{name} {now:0.00}, {move}");
+        }
+        return "ENN Market Watch: " + string.Join(". ", parts) + ".";
+    }
+
     private static string Other(Game game, int humanId, NewsEvent item, Random random)
     {
         string opener = Pick(Openers, random);
@@ -269,6 +287,8 @@ public static class NewsDesk
                 return $"{opener} {Possessive(subject)} treasury is empty. Troops are going unpaid and the factories are idle.";
             case NewsKind.Recovered:
                 return $"{opener} {subject} is paying the troops again. Production has resumed.";
+            case NewsKind.MarketWatch:
+                return MarketWatch(item);
             case NewsKind.AircraftLost:
                 return $"{opener} {Possessive(subject)} {item.SubjectUnit?.ToLowerInvariant() ?? "aircraft"} has gone down out of fuel. No survivors are expected.";
             default:

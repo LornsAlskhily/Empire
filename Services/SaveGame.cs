@@ -284,6 +284,9 @@ namespace EmpireGame
         private static JsonObject WriteGame(Game game, Registry<Unit> units, Registry<Structure> structures)
         {
             JsonObject node = Plain(game);
+            var pool = new JsonObject();
+            foreach (var pair in game.MarketPool) pool[pair.Key.ToString()] = pair.Value;
+            node["marketPool"] = pool;
             (int nextUnit, int nextStructure) = game.IdCounters;
             node["nextUnitId"] = nextUnit;
             node["nextStructureId"] = nextStructure;
@@ -435,6 +438,9 @@ namespace EmpireGame
             var accumulators = new JsonObject();
             foreach (var pair in player.ResourceAccumulators) accumulators[pair.Key.ToString()] = pair.Value;
             node["accumulators"] = accumulators;
+            var ceilings = new JsonObject();
+            foreach (var pair in player.MarketCeiling) ceilings[pair.Key.ToString()] = pair.Value;
+            node["marketCeiling"] = ceilings;
             var credit = new JsonObject();
             foreach (var pair in player.UpkeepCredit) credit[pair.Key.ToString()] = pair.Value;
             node["upkeepCredit"] = credit;
@@ -527,6 +533,11 @@ namespace EmpireGame
 
             var game = new Game(width, height, playerNodes.Count, 0, 0, 0);
             ApplyPlain(game, node);
+            if (node["marketPool"] is JsonObject savedPool)   // a save from before the market keeps the opening stock
+            {
+                game.MarketPool.Clear();
+                foreach (var pair in savedPool) game.MarketPool[Enum.Parse<ResourceType>(pair.Key)] = (int)pair.Value;
+            }
             game.IdCounters = ((int)node["nextUnitId"], (int)node["nextStructureId"]);
 
             // 1. Make every unit and structure, with its plain values; links come after,
@@ -694,6 +705,9 @@ namespace EmpireGame
             player.ResourceAccumulators.Clear();
             foreach (var pair in node["accumulators"]?.AsObject() ?? new JsonObject())
                 player.ResourceAccumulators[Enum.Parse<ResourceType>(pair.Key)] = (double)pair.Value;
+            player.MarketCeiling.Clear();
+            foreach (var pair in node["marketCeiling"]?.AsObject() ?? new JsonObject())
+                player.MarketCeiling[Enum.Parse<ResourceType>(pair.Key)] = (int)pair.Value;
             player.UpkeepCredit.Clear();
             foreach (var pair in node["upkeepCredit"]?.AsObject() ?? new JsonObject())
                 player.UpkeepCredit[Enum.Parse<ResourceType>(pair.Key)] = (double)pair.Value;

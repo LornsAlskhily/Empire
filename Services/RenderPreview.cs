@@ -38,6 +38,7 @@ namespace EmpireGame
             SaveCombatWindow(Path.Combine(folder, "combat_window.png"));
             SaveIconSheet(Path.Combine(folder, "icons.png"));
             SaveStartForm(Path.Combine(folder, "start_form.png"));
+            SaveMarketWindow(Path.Combine(folder, "market_window.png"));
             SaveMainWindow(Path.Combine(folder, "window_structure.png"), showStructure: true);
             SaveMainWindow(Path.Combine(folder, "window_unit.png"), showStructure: false);
             SaveMainWindow(Path.Combine(folder, "window_bombsight.png"), showStructure: false, bombSight: true);
@@ -101,6 +102,37 @@ namespace EmpireGame
                     }
 
             File.WriteAllText(Path.Combine(folder, "starts.txt"), report.ToString());
+        }
+
+        // The market window for a player with a mixed stockpile and one automatic rule set
+        private static void SaveMarketWindow(string path)
+        {
+            var game = new Game(6, 6, 2, 0, 0, 0);
+            Player player = game.Players[0];
+            player.HasMarket = true;
+            player.Gold = 37; player.Steel = 86; player.Oil = 12;
+            player.SetResource(ResourceType.Uranium, 3);
+            game.Players[1].Steel = 140; game.Players[1].Oil = 20;
+            game.MarketPool[ResourceType.Steel] = 64; game.MarketPool[ResourceType.Oil] = 31;
+            player.MarketCeiling[ResourceType.Steel] = 40;
+            Place(game, new Army(), 0, 1, 1);
+            Place(game, new Army(), 1, 4, 4);
+
+            var window = new MarketWindow(game, player, null);
+            var root = (System.Windows.FrameworkElement)window.Content;
+            root.Measure(new System.Windows.Size(window.Width - 16, double.PositiveInfinity));
+            var size = new System.Windows.Size(window.Width - 16, Math.Ceiling(root.DesiredSize.Height));
+            root.Arrange(new System.Windows.Rect(size));
+            root.UpdateLayout();
+
+            var target = new RenderTargetBitmap((int)size.Width, (int)size.Height, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+            var backdrop = new System.Windows.Media.DrawingVisual();
+            using (var context = backdrop.RenderOpen())
+                context.DrawRectangle(window.Background, null, new System.Windows.Rect(size));
+            target.Render(backdrop);
+            target.Render(root);
+            Save(target, path);
+            window.Close();
         }
 
         // The Start Game dialog laid out off-screen at the size of its client area: the

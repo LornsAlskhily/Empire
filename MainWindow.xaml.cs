@@ -3359,6 +3359,8 @@ namespace EmpireGame
                 return;
             }
 
+            if (!PaySteelForRepair(aircraft, damageToRepair)) return;
+
             if (selectedStructure is Base baseStructure)
             {
                 baseStructure.UnitsBeingRepaired[aircraft] = damageToRepair;
@@ -3368,7 +3370,7 @@ namespace EmpireGame
                 city.UnitsBeingRepaired[aircraft] = damageToRepair;
             }
 
-            AddMessage($"Repair started. Will take {damageToRepair} turn(s).", MessageType.Production);
+            AddMessage($"Repair started for {damageToRepair * CivicUpgrades.SteelPerLifeRepaired} steel. Will take {damageToRepair} turn(s).", MessageType.Production);
             SelectStructure(selectedStructure);
         }
 
@@ -3386,13 +3388,15 @@ namespace EmpireGame
                 return;
             }
 
+            if (!PaySteelForRepair(ship, damageToRepair)) return;
+
             // Start repair (1 turn per point of damage)
             if (selectedStructure is Base baseStructure)
             {
                 baseStructure.UnitsBeingRepaired[ship] = damageToRepair;
             }
 
-            MessageDialog.Show(this, $"Repair started. Will take {damageToRepair} turn(s).", "Repair");
+            MessageDialog.Show(this, $"Repair started for {damageToRepair * CivicUpgrades.SteelPerLifeRepaired} steel. Will take {damageToRepair} turn(s).", "Repair");
             SelectStructure(selectedStructure);
         }
 
@@ -7759,8 +7763,13 @@ namespace EmpireGame
             string People(int cost) => pop - cost >= 1 ? null : $"Needs {cost + 1} populace here (has {Math.Floor(pop)})";
 
             Row(UpgIndustryButton, "Industry", CivicUpgrades.EffectIndustry, s.HasIndustry, People(CostIndustry), ("People", CostIndustry));
-            Row(UpgFortifyButton, "Fortify", CivicUpgrades.EffectFortify, s.HasFortifications, People(CostFortify), ("People", CostFortify));
-            Row(UpgWatchtowerButton, "Watchtower", CivicUpgrades.EffectWatchtower, s.HasWatchtower, People(CostWatchtower), ("People", CostWatchtower));
+            int steel = p.GetResource(ResourceType.Steel);
+            string Steel(int cost) => steel >= cost ? null : $"Needs {cost} steel (have {steel})";
+
+            Row(UpgFortifyButton, "Fortify", CivicUpgrades.EffectFortify, s.HasFortifications,
+                Steel(CivicUpgrades.SteelCostFortify) ?? People(CostFortify), ("People", CostFortify), ("Gear", CivicUpgrades.SteelCostFortify));
+            Row(UpgWatchtowerButton, "Watchtower", CivicUpgrades.EffectWatchtower, s.HasWatchtower,
+                Steel(CivicUpgrades.SteelCostWatchtower) ?? People(CostWatchtower), ("People", CostWatchtower), ("Gear", CivicUpgrades.SteelCostWatchtower));
             Row(UpgHousingButton, "Housing", CivicUpgrades.EffectHousing, s.HasHousing, People(CostHousing), ("People", CostHousing));
             Row(UpgTreasuryButton, "Treasury", CivicUpgrades.EffectTreasury, s.HasTreasury, People(CostTreasury), ("People", CostTreasury));
             Row(UpgMilitary1Button, "Military I", CivicUpgrades.EffectMilitary1, p.HasMilitary1, People(CostMilitary1), ("People", CostMilitary1));
@@ -7780,13 +7789,15 @@ namespace EmpireGame
             Row(UpgHydrogenBombButton, "H-Bomb", CivicUpgrades.EffectHydrogenBomb, p.HydrogenBombs > 0, noBomb?.TrimEnd('.'),
                 ("People", CivicUpgrades.CostHydrogenBomb), ("Atom", CivicUpgrades.UraniumCostHydrogenBomb));
 
+            Row(UpgMarketButton, "Market", CivicUpgrades.EffectMarket, p.HasMarket, People(CivicUpgrades.CostMarket), ("People", CivicUpgrades.CostMarket));
+
             Row(UpgConscriptButton, "Conscript", CivicUpgrades.EffectConscript, false, People(CostConscript), ("People", CostConscript));
 
             Row(UpgRepairButton, "Repair", CivicUpgrades.EffectRepair, false,
                 s.Life >= s.MaxLife ? "Not damaged"
                 : !CivicUpgrades.CanRepair(s, game.TurnNumber) ? "Under attack: wait a round after the last hit"
-                : People(CostRepair),
-                ("People", CostRepair));
+                : Steel(CivicUpgrades.SteelCostRepair) ?? People(CostRepair),
+                ("People", CostRepair), ("Gear", CivicUpgrades.SteelCostRepair));
         }
 
         /// <summary>
@@ -7977,13 +7988,13 @@ namespace EmpireGame
 
         private void UpgFortify_Click(object sender, RoutedEventArgs e)
         {
-            if (selectedStructure != null && CivicUpgrades.BuyFortify(selectedStructure))
+            if (selectedStructure != null && CivicUpgrades.BuyFortify(game.CurrentPlayer, selectedStructure))
             { AddMessage("🧱 Fortifications built (+5 max life).", MessageType.Success); AfterUpgrade(); }
         }
 
         private void UpgWatchtower_Click(object sender, RoutedEventArgs e)
         {
-            if (selectedStructure != null && CivicUpgrades.BuyWatchtower(selectedStructure))
+            if (selectedStructure != null && CivicUpgrades.BuyWatchtower(game.CurrentPlayer, selectedStructure))
             { AddMessage("🗼 Watchtower built (+1 vision).", MessageType.Success); AfterUpgrade(); }
         }
 
@@ -8029,6 +8040,47 @@ namespace EmpireGame
             }
         }
 
+        private void UpgMarket_Click(object sender, RoutedEventArgs e)
+        {
+            if (selectedStructure != null && CivicUpgrades.BuyMarket(game.CurrentPlayer, selectedStructure))
+            {
+                AddMessage("🏦 Market opened. Use the Market button above the map to trade, or to set what is sold automatically.", MessageType.Success);
+                AfterUpgrade();
+            }
+        }
+
+        // Opens the market for the human player; without the upgrade, says how to get it
+        private void MarketButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (game == null || !IsHumanInputAllowed()) return;
+            Player human = game.CurrentPlayer;
+            if (!human.HasMarket)
+            {
+                AddMessage($"You have no Market yet. It is a civic upgrade ({CivicUpgrades.CostMarket} populace): select one of your cities or bases and open Civic Upgrades.", MessageType.Info);
+                return;
+            }
+            var market = new MarketWindow(game, human, UpdateResourceDisplay) { Owner = this };
+            market.ShowDialog();
+            UpdateResourceDisplay();
+            if (selectedStructure != null) SelectStructure(selectedStructure);
+        }
+
+        // A repair in a hangar or shipyard takes steel: one for each point of life. False,
+        // with the reason logged, when the player has not got it.
+        private bool PaySteelForRepair(Unit unit, int damage)
+        {
+            int cost = damage * CivicUpgrades.SteelPerLifeRepaired;
+            Player owner = game.CurrentPlayer;
+            if (owner.GetResource(ResourceType.Steel) < cost)
+            {
+                AddMessage($"Repairing the {unit.GetName()} takes {cost} steel; you have {owner.GetResource(ResourceType.Steel)}.", MessageType.Warning);
+                return false;
+            }
+            owner.AddResource(ResourceType.Steel, -cost);
+            UpdateResourceDisplay();
+            return true;
+        }
+
         private void UpgConscript_Click(object sender, RoutedEventArgs e)
         {
             if (selectedStructure != null && CivicUpgrades.Conscript(game, game.CurrentPlayer, selectedStructure) != null)
@@ -8039,7 +8091,7 @@ namespace EmpireGame
         {
             if (selectedStructure == null) return;
             int before = selectedStructure.Life;
-            if (CivicUpgrades.Repair(selectedStructure, game.TurnNumber))
+            if (CivicUpgrades.Repair(game.CurrentPlayer, selectedStructure, game.TurnNumber))
             { AddMessage($"🔧 Repairs made: +{selectedStructure.Life - before} life ({selectedStructure.Life}/{selectedStructure.MaxLife}).", MessageType.Success); AfterUpgrade(); }
             else if (selectedStructure.Life < selectedStructure.MaxLife && !CivicUpgrades.CanRepair(selectedStructure, game.TurnNumber))
                 AddMessage("Repairs cannot be made while the structure is under attack. Wait a round after the last hit.", MessageType.Warning);

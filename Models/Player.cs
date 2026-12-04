@@ -32,6 +32,12 @@ public class Player
     public bool HasMilitary2 { get; set; }
     public bool HasHighTechnology { get; set; }
 
+    // The Market civic upgrade (Services/Market.cs). MarketCeiling: for each resource the
+    // player has set one for, the most they keep; anything above it is sold at the start
+    // of each of their turns. No entry means that resource is never sold automatically.
+    public bool HasMarket { get; set; }
+    public Dictionary<ResourceType, int> MarketCeiling { get; } = new Dictionary<ResourceType, int>();
+
     // Hydrogen bombs bought (CivicUpgrades.BuyHydrogenBomb) and not yet loaded onto a
     // bombing run. One at a time: it must be used before another can be bought.
     public int HydrogenBombs { get; set; }

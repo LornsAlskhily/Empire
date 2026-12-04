@@ -180,6 +180,12 @@ namespace EmpireGame
             ResourcesPanel.Children.Add(MakeNote("⛏️  A Miner unit builds mines. Mines must be connected by a supply line to a friendly Base or City to produce income."));
             ResourcesPanel.Children.Add(MakeNote("☢️  Uranium yields 0.25/turn — accumulates over 4 turns before adding 1 to your stockpile."));
 
+            // The market
+            ResourcesPanel.Children.Add(MakeSectionHeader("🏦  Market"));
+            ResourcesPanel.Children.Add(MakeNote("People cost gold; machines cost mostly steel and oil, so mines decide how mechanised you can be. What you cannot use, sell: the Market civic upgrade lets you trade steel, oil and uranium for gold, by hand or automatically above an amount you choose to keep."));
+            ResourcesPanel.Children.Add(MakeNote($"A price follows how much of the resource exists unspent in the world, in every player's stores and the market's own. At a normal supply steel sells for {Market.BaseValue(ResourceType.Steel)} gold, oil {Market.BaseValue(ResourceType.Oil)}, uranium {Market.BaseValue(ResourceType.Uranium)}; scarce, up to {Market.MostScarce:0.#} times that; in a glut, as little as a tenth. Buying costs {Market.BuySpread:0.#} times the selling price, and the market can sell only what players have sold to it. ENN's Market Watch reports when prices move."));
+            ResourcesPanel.Children.Add(MakeNote($"Repairing a unit in a hangar or shipyard takes {CivicUpgrades.SteelPerLifeRepaired} steel for each point of life."));
+
             // Upkeep, from the one table the engine uses
             ResourcesPanel.Children.Add(MakeSectionHeader("💸  Upkeep"));
             ResourcesPanel.Children.Add(MakeNote($"Every unit has a home: the city or base that built it. A city keeps {Upkeep.CityArmySlots} army-type units (Army, Spy, Sapper, Miner) and {Upkeep.CityMechanizedSlots} machine for nothing; a base keeps {Upkeep.BaseArmySlots} army-type units; a mine keeps none. A structure under full siege keeps no one."));
@@ -221,11 +227,11 @@ namespace EmpireGame
             var structureUpgrades = new[]
             {
                 ("🏭  Industry",    $"{CivicUpgrades.CostIndustry} 👥",    "+12.5% production (shows when several units are queued)"),
-                ("🧱  Fortify",     $"{CivicUpgrades.CostFortify} 👥",     "+5 max structure HP"),
-                ("🗼  Watchtower",  $"{CivicUpgrades.CostWatchtower} 👥",  "+1 tile vision range"),
+                ("🧱  Fortify",     $"{CivicUpgrades.CostFortify} 👥 + {CivicUpgrades.SteelCostFortify} ⚙️",     "+5 max structure HP"),
+                ("🗼  Watchtower",  $"{CivicUpgrades.CostWatchtower} 👥 + {CivicUpgrades.SteelCostWatchtower} ⚙️",  "+1 tile vision range"),
                 ("🏘️  Housing",    $"{CivicUpgrades.CostHousing} 👥",     "+0.5 populace growth per turn"),
                 ("🏦  Treasury",   $"{CivicUpgrades.CostTreasury} 👥",    "+1 gold income per turn"),
-                ("🔧  Repair",     $"{CivicUpgrades.CostRepair} 👥",      $"Restore up to {CivicUpgrades.RepairAmount} HP. Not while under attack"),
+                ("🔧  Repair",     $"{CivicUpgrades.CostRepair} 👥 + {CivicUpgrades.SteelCostRepair} ⚙️",      $"Restore up to {CivicUpgrades.RepairAmount} HP. Not while under attack"),
                 ("🪖  Conscript",  $"{CivicUpgrades.CostConscript} 👥",   "Immediately deploy 1 Army to an adjacent tile"),
             };
 
@@ -252,6 +258,9 @@ namespace EmpireGame
                 ("☢️  High Technology",
                  $"{CivicUpgrades.CostHighTechnology} 👥 + {CivicUpgrades.OilCostHighTechnology} 🛢️",
                  "Reveals uranium deposits on the map. Unlocks uranium mine construction. Required to build Submarines & Satellites."),
+                ("🏦  Market",
+                 $"{CivicUpgrades.CostMarket} 👥",
+                 "Trade steel, oil and uranium for gold from the Market button, by hand or by setting an amount to keep of each, above which it is sold every turn. Prices follow scarcity: the less of a resource the world holds, the more it is worth."),
                 ("☢️  Hydrogen Bomb",
                  $"{CivicUpgrades.CostHydrogenBomb} 👥 + {CivicUpgrades.UraniumCostHydrogenBomb} ☢️",
                  $"One bombing run that cannot miss: {Game.HydrogenBombDamage} damage to the structure and every enemy unit on the tile destroyed. Requires High Technology, and Industry at the structure that builds it. Spent when the bomber takes off; buy it again for another."),

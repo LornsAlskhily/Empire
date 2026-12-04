@@ -22,6 +22,20 @@ public class Game
     /// not saved. A game loaded mid-turn simply has nothing waiting to be read.
     public readonly Queue<NewsEvent> News = new Queue<NewsEvent>();
 
+    // ===================== Market =====================
+
+    /// <summary>
+    /// What the market itself holds of each traded resource: what players have sold to it
+    /// and nobody has bought back. It counts toward how plentiful a resource is (and so
+    /// its price), and it is all there is to buy. See Services/Market.cs.
+    /// </summary>
+    public Dictionary<ResourceType, int> MarketPool { get; } = new Dictionary<ResourceType, int>
+    {
+        [ResourceType.Steel] = Market.OpeningStock, [ResourceType.Oil] = Market.OpeningStock, [ResourceType.Uranium] = 2
+    };
+
+    public int MarketStock(ResourceType resource) => MarketPool.TryGetValue(resource, out int held) ? held : 0;
+
     /// <summary>
     /// The turn the ticker last had anything on it, real news or fluff. NewsDesk runs an
     /// item of fluff once NewsDesk.QuietGap turns have passed since.
@@ -41,6 +55,12 @@ public class Game
     private readonly Dictionary<int, bool> newsSieges = new Dictionary<int, bool>();
     private readonly HashSet<int> newsEliminated = new HashSet<int>();
     private bool newsDeficit;
+    private Dictionary<ResourceType, double> newsPrices;
+    private int newsPricesTurn;
+
+    /// <summary>Market Watch runs when a price has moved by this share since it last ran, and no more often than MarketWatchGap turns.</summary>
+    public const double MarketWatchMove = 0.2;
+    public const int MarketWatchGap = 5;
 
     /// <summary>
     /// Adds the news that is a change of state, not a single act: a city or base that
@@ -79,6 +99,25 @@ public class Game
 
             if (human != null && human.InDeficit != newsDeficit)
                 Report(new NewsEvent { Kind = human.InDeficit ? NewsKind.Deficit : NewsKind.Recovered, SubjectId = humanId });
+        }
+
+        // Market Watch: when prices have moved
+        var prices = Market.Traded.ToDictionary(r => r, r => Market.SellPrice(this, r));
+        if (newsPrices == null)
+        {
+            newsPrices = prices;
+            newsPricesTurn = TurnNumber;
+        }
+        else if (TurnNumber - newsPricesTurn >= MarketWatchGap
+                 && prices.Any(p => Math.Abs(p.Value - newsPrices[p.Key]) >= newsPrices[p.Key] * MarketWatchMove))
+        {
+            Report(new NewsEvent
+            {
+                Kind = NewsKind.MarketWatch,
+                Prices = Market.Traded.Select(r => (r, prices[r], newsPrices[r])).ToList()
+            });
+            newsPrices = prices;
+            newsPricesTurn = TurnNumber;
         }
 
         newsHoldings = holdings.ToDictionary(h => h.Key, h => (h.Value.Item1, h.Value.Item2));
@@ -148,6 +187,7 @@ public class Game
         RemoveDestroyedMines();
         UpdateSupplyLines();
         UpdateSiegeStatus();
+        Market.Settle(this);   // the market sells part of its stock on, once a round
 
         foreach (var player in Players)
         {
@@ -156,6 +196,12 @@ public class Game
 
             // Calculate and apply resource income
             player.CalculateResourceIncome(Map, player.IsAI ? AIIncomeMultiplier : 1.0);
+
+            // The market sells whatever is over the ceilings a player has set, before the
+            // troops are paid: a surplus can meet the bill
+            var (sold, earned) = Market.AutoSell(this, player);
+            if (sold.Count > 0 && !player.IsAI)
+                ProductionMessages.Enqueue($"🏦 Market: sold {Market.Describe(sold, earned)}.");
 
             // ...and pay for the units no structure keeps. Marks the ones that went unpaid.
             Upkeep.Charge(this, player);
