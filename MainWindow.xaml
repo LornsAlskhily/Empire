@@ -179,7 +179,7 @@
 
             <!-- Enterprise News Network: drops over the top of the map when there is news,
                  scrolls the headline across once, and goes away. Not shown otherwise. -->
-            <Border x:Name="NewsBar" Grid.Row="1" Visibility="Collapsed" VerticalAlignment="Top" Height="30" Panel.ZIndex="50"
+            <Border x:Name="NewsBar" Grid.Row="1" Visibility="Collapsed" VerticalAlignment="Top" Height="32" Panel.ZIndex="50"
                     Background="#F20D1320" BorderBrush="#C0392B" BorderThickness="0,0,0,2" Cursor="Hand" ClipToBounds="True"
                     MouseLeftButtonDown="NewsBar_MouseLeftButtonDown" ToolTip="Click to dismiss. Every headline is also in the message log.">
                 <Border.RenderTransform>
@@ -190,7 +190,18 @@
                         <TextBlock Text="ENN" Foreground="White" FontWeight="Bold" FontSize="13" VerticalAlignment="Center"/>
                     </Border>
                     <Canvas x:Name="NewsLane" ClipToBounds="True">
-                        <TextBlock x:Name="NewsText" Foreground="White" FontSize="14" Canvas.Top="5" Canvas.Left="16"/>
+                        <!-- Moved by a render transform over a cached bitmap, never by Canvas.Left:
+                             moving the element itself laid the text out again every frame and
+                             snapped each glyph to whole pixels, which is what made it judder. -->
+                        <TextBlock x:Name="NewsText" Foreground="White" FontSize="15" Canvas.Top="5" Canvas.Left="16"
+                                   TextOptions.TextFormattingMode="Ideal" TextOptions.TextRenderingMode="Grayscale">
+                            <TextBlock.CacheMode>
+                                <BitmapCache SnapsToDevicePixels="False" EnableClearType="False"/>
+                            </TextBlock.CacheMode>
+                            <TextBlock.RenderTransform>
+                                <TranslateTransform x:Name="NewsTextShift"/>
+                            </TextBlock.RenderTransform>
+                        </TextBlock>
                     </Canvas>
                 </DockPanel>
             </Border>

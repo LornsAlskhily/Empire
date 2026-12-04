@@ -163,7 +163,10 @@ captured in half a dozen places and none of them needs a line. `NewsDesk.Compose
 the human may not know (other powers' battles; captures, eliminations and hydrogen bombs are world news),
 merges a turn's fights between the same two into one headline, and with no news runs a canned item at most
 every `QuietGap` (8) turns. `MainWindow.ShowNews` logs each headline and plays it on `NewsBar`, which is shown
-only while there is one to read. `Game.News` is a field, not saved.
+only while there is one to read. A headline that fits the bar stands still for a reading time; one that does not
+stands, slides left until its end is in view, and stands again. The text is moved by a render transform over a
+`BitmapCache`, never by `Canvas.Left`: moving the element re-laid the text out every frame and snapped the glyphs
+to whole pixels, which made the crawl judder. `Game.News` is a field, not saved.
 
 **Aircraft paths**: `Map.FindPath` returns `Map.StraightLine` for an `AirUnit` with no search, because no tile
 costs an aircraft more than 1 or refuses it. If aircraft are ever given something to avoid, that shortcut has to
