@@ -369,6 +369,7 @@ namespace EmpireGame
 
                     // Nor does the promotion that verdict carried: nobody won this fight.
                     combatResult.UndoPromotions();
+                    if (combatResult.News != null) combatResult.News.Retracted = true;   // and ENN has no story
                 }
             }
 

@@ -42,6 +42,10 @@
         unit.Experience = experience;
     }
 
+    // What the Enterprise News Network was told about this fight, if a unit was lost in
+    // it. A fight the player breaks off did not end that way: mark it Retracted.
+    public NewsEvent News { get; set; }
+
     public Structure DefendingStructure { get; set; }
     public bool StructureDestroyed { get; set; }
 

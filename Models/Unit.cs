@@ -30,6 +30,18 @@
     public string RankName => IsElite ? "Elite" : IsVeteran ? "Veteran" : "Regular";
     public Orders CurrentOrders { get; set; }
     public bool IsSkippedThisTurn { get; set; }
+
+    /// <summary>
+    /// The city or base that keeps this unit (Upkeep): the one that built it, until it is
+    /// rehomed. -1 for none. Not AirUnit.HomeBaseId, which only says which hangar an
+    /// aircraft is parked in. A home that is no longer its owner's supports nothing.
+    /// </summary>
+    public int HomeStructureId { get; set; } = -1;
+
+    // Set by Upkeep.Charge for the turn its owner could not pay for it
+    public bool UnpaidGold { get; set; }
+    public bool UnpaidOil { get; set; }
+    public bool IsUnpaid => UnpaidGold || UnpaidOil;
     public bool IsOnSentry { get; set; }
     public bool IsSleeping { get; set; }
 

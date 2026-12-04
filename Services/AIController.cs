@@ -66,6 +66,7 @@ namespace EmpireGame
             if (aiPlayer.Personality != null) playstyle = aiPlayer.Personality.Playstyle;
 
             SurveyLandmasses(aiPlayer);
+            Upkeep.AiBalanceBooks(game, aiPlayer);   // rehome, then disband, before deciding what to build
             HandleProduction(aiPlayer);
             HandleMining(aiPlayer);
             DeployStoredUnits(aiPlayer);      // so a new transport is in the water before ferrying
@@ -159,7 +160,8 @@ namespace EmpireGame
                                           ai.GetResource(ResourceType.Oil) >= CivicUpgrades.OilCostHighTechnology &&
                                           CivicUpgrades.BuyHighTechnology(ai, s);
                 case "repair":     return s.Population >= CivicUpgrades.CostRepair + buffer && CivicUpgrades.Repair(s, game.TurnNumber);
-                case "conscript":  return s.Population >= CivicUpgrades.CostConscript  + buffer && CivicUpgrades.Conscript(game, ai, s) != null;
+                case "conscript":  return s.Population >= CivicUpgrades.CostConscript  + buffer && Upkeep.AiCanSustain(game, ai, s, typeof(Army))
+                                          && CivicUpgrades.Conscript(game, ai, s) != null;
                 default: return false;
             }
         }
@@ -275,7 +277,10 @@ namespace EmpireGame
 
             int popCost = UnitProductionOrder.PopulationCost(order.UnitType);
             if (popCost > 0 && s.Population - popCost < 1) return false;
-            return true;
+
+            // Do not build what cannot be kept (Upkeep). Without this the AI spends its
+            // last build money on a unit and then cannot pay for the army it has.
+            return Upkeep.AiCanSustain(game, ai, s, order.UnitType);
         }
 
         private void EnqueueOrder(UnitProductionOrder order, Structure s, Player ai)

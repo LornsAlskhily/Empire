@@ -12,6 +12,79 @@ public class Game
     public Queue<AutomaticOrder> AutomaticOrdersQueue { get; set; }
     public Queue<string> ProductionMessages { get; set; }
 
+    // ===================== Enterprise News Network =====================
+
+    /// <summary>
+    /// What has happened that might make the news ticker. The engine only records it;
+    /// Services/NewsDesk decides what the human may know and writes the headline.
+    /// </summary>
+    /// A field, not a property, on purpose: it is passing news, not game state, and is
+    /// not saved. A game loaded mid-turn simply has nothing waiting to be read.
+    public readonly Queue<NewsEvent> News = new Queue<NewsEvent>();
+
+    /// <summary>The turn NewsDesk last ran a quiet-turn item, so they stay rare.</summary>
+    public int LastQuietNewsTurn { get; set; }
+
+    public void Report(NewsEvent item)
+    {
+        item.Turn = TurnNumber;
+        News.Enqueue(item);
+        while (News.Count > 400) News.Dequeue();   // nobody reading (a test, an AI-only stretch): do not grow without end
+    }
+
+    // How things stood when the news was last gathered. Not saved: after a load the
+    // first gathering only takes stock.
+    private Dictionary<int, (int Owner, string Name)> newsHoldings;
+    private readonly Dictionary<int, bool> newsSieges = new Dictionary<int, bool>();
+    private readonly HashSet<int> newsEliminated = new HashSet<int>();
+    private bool newsDeficit;
+
+    /// <summary>
+    /// Adds the news that is a change of state, not a single act: a city or base that
+    /// has changed hands or gone, a power eliminated, a siege on the human's structure
+    /// begun or lifted, the human's upkeep failing or recovering. Structures are captured
+    /// in half a dozen places in the window and the AI; comparing with last time finds
+    /// every one of them without a line in any.
+    /// </summary>
+    public void GatherNews(int humanId)
+    {
+        var holdings = Players.SelectMany(p => p.Structures.Where(s => s is City || s is Base))
+                              .GroupBy(s => s.StructureId).ToDictionary(g => g.Key, g => (g.First().OwnerId, g.First().GetName()));
+        Player human = Players.FirstOrDefault(p => p.PlayerId == humanId);
+        var sieges = (human?.Structures ?? new List<Structure>()).Where(s => s is City || s is Base)
+                         .ToDictionary(s => s.StructureId, s => s.IsUnderFullSiege);
+
+        if (newsHoldings != null)
+        {
+            foreach (var was in newsHoldings)
+            {
+                if (!holdings.TryGetValue(was.Key, out var now))
+                    Report(new NewsEvent { Kind = NewsKind.StructureDestroyed, SubjectId = was.Value.Owner, Place = was.Value.Name });
+                else if (now.Item1 != was.Value.Owner)
+                    Report(new NewsEvent { Kind = NewsKind.StructureCaptured, ActorId = now.Item1, SubjectId = was.Value.Owner, Place = was.Value.Name });
+            }
+
+            foreach (var now in sieges)
+            {
+                bool before = newsSieges.TryGetValue(now.Key, out bool besieged) && besieged;
+                if (now.Value != before && holdings.TryGetValue(now.Key, out var held))
+                    Report(new NewsEvent { Kind = now.Value ? NewsKind.SiegeDeclared : NewsKind.SiegeLifted, SubjectId = humanId, Place = held.Item2 });
+            }
+
+            foreach (Player player in Players.Where(p => p.HasBeenEliminated && p.PlayerId != humanId && !newsEliminated.Contains(p.PlayerId)))
+                Report(new NewsEvent { Kind = NewsKind.PlayerEliminated, SubjectId = player.PlayerId });
+
+            if (human != null && human.InDeficit != newsDeficit)
+                Report(new NewsEvent { Kind = human.InDeficit ? NewsKind.Deficit : NewsKind.Recovered, SubjectId = humanId });
+        }
+
+        newsHoldings = holdings.ToDictionary(h => h.Key, h => (h.Value.Item1, h.Value.Item2));
+        newsSieges.Clear();
+        foreach (var now in sieges) newsSieges[now.Key] = now.Value;
+        foreach (Player player in Players.Where(p => p.HasBeenEliminated)) newsEliminated.Add(player.PlayerId);
+        newsDeficit = human?.InDeficit ?? false;
+    }
+
     public Queue<(int playerId, Structure structure)> CompletedBases { get; set; }
     public Queue<(int playerId, TilePosition position)> CompletedBridges { get; set; }
     public Queue<CombatResult> PendingCombatReplays { get; set; }
@@ -81,6 +154,9 @@ public class Game
             // Calculate and apply resource income
             player.CalculateResourceIncome(Map, player.IsAI ? AIIncomeMultiplier : 1.0);
 
+            // ...and pay for the units no structure keeps. Marks the ones that went unpaid.
+            Upkeep.Charge(this, player);
+
             // Per-unit processing
             foreach (var unit in player.Units.ToList())
             {
@@ -88,6 +164,8 @@ public class Game
                 {
                     bool flying = airUnit.IsInAir;
                     airUnit.ConsumeFuel();
+                    if (flying && airUnit.Life <= 0)
+                        Report(new NewsEvent { Kind = NewsKind.AircraftLost, SubjectId = player.PlayerId, SubjectUnit = airUnit.GetName() });
 
                     // An aircraft that ran dry used to vanish from the map with no word of it
                     if (flying && !player.IsAI)
@@ -109,6 +187,16 @@ public class Game
                 // Artillery gets its once-per-turn attack back
                 if (unit is Artillery artilleryUnit)
                     artilleryUnit.HasAttackedThisTurn = false;
+
+                // Unpaid upkeep. No oil: a machine stays where it is, except an aircraft in
+                // the air, which a shortage must not drop out of the sky; that is worn down
+                // instead. No gold: the unit loses a life, but never its last, so neglect
+                // cripples a unit and it takes an enemy to finish it.
+                bool airborne = unit is AirUnit flier && flier.IsInAir && unit.Position.X >= 0;
+                if (unit.UnpaidOil && !airborne)
+                    unit.MovementPoints = 0;
+                if ((unit.UnpaidGold || (unit.UnpaidOil && airborne)) && unit.Life > 1)
+                    unit.Life--;
 
                 // A sapper disrupting a supply line is immobile.
                 if (unit.IsDisruptingSupply)
@@ -218,6 +306,21 @@ public class Game
 
         // Check for ASAT intercepts after all satellite movement
         CheckASATIntercepts();
+    }
+
+    /// <summary>
+    /// Takes a unit out of the game at its owner's wish, to stop paying for it (Upkeep).
+    /// It goes the way a destroyed unit does, so storage places, cargo and orbit slots are
+    /// released by the same code.
+    /// </summary>
+    public bool DisbandUnit(Unit unit)
+    {
+        Player owner = Players.FirstOrDefault(p => p.PlayerId == unit.OwnerId);
+        if (owner == null || !owner.Units.Contains(unit)) return false;
+        CancelAutomaticOrders(unit);
+        unit.Life = 0;
+        RemoveDeadUnits(owner);
+        return true;
     }
 
     private void RemoveDeadUnits(Player player)
@@ -653,7 +756,7 @@ public class Game
         // Repairs must tick even when nothing is being built
         ProcessRepairs(baseStructure);
 
-        if (baseStructure.ProductionQueue.Count == 0)
+        if (baseStructure.ProductionQueue.Count == 0 || player.InDeficit)   // nothing is built while upkeep goes unpaid
             return;
 
         var currentOrder = baseStructure.ProductionQueue.Peek();
@@ -663,6 +766,7 @@ public class Game
         {
             // Production complete - resources were already paid when queued
             var unit = CreateUnit(currentOrder.UnitType, baseStructure.Position, player.PlayerId);
+            unit.HomeStructureId = baseStructure.StructureId;
             player.Units.Add(unit);
 
             // Handle satellite orbit type registration and message
@@ -790,7 +894,7 @@ public class Game
         // Repairs must tick even when nothing is being built
         ProcessRepairs(city);
 
-        if (city.ProductionQueue.Count == 0)
+        if (city.ProductionQueue.Count == 0 || player.InDeficit)   // nothing is built while upkeep goes unpaid
             return;
 
         var currentOrder = city.ProductionQueue.Peek();
@@ -800,6 +904,7 @@ public class Game
         {
             // Production complete - resources were already paid when queued
             var unit = CreateUnit(currentOrder.UnitType, city.Position, player.PlayerId);
+            unit.HomeStructureId = city.StructureId;
             player.Units.Add(unit);
 
             // Handle satellite orbit type registration and message
@@ -930,6 +1035,7 @@ public class Game
         foreach (var kvp in baseStructure.UnitsBeingRepaired.ToList())
         {
             var unit = kvp.Key;
+            if (unit.IsUnpaid) continue;   // no repairs for a unit that is not being paid for
             var turnsRemaining = kvp.Value - 1;
 
             if (turnsRemaining <= 0)
@@ -957,6 +1063,7 @@ public class Game
         foreach (var kvp in city.UnitsBeingRepaired.ToList())
         {
             var unit = kvp.Key;
+            if (unit.IsUnpaid) continue;   // no repairs for a unit that is not being paid for
             var turnsRemaining = kvp.Value - 1;
 
             if (turnsRemaining <= 0)
@@ -1699,6 +1806,12 @@ public class Game
                         Players.FirstOrDefault(p => p.PlayerId == caught.OwnerId)?.Units.Remove(caught);
                     }
                     ProductionMessages.Enqueue($"☢️ Hydrogen bomb detonated at {targetCoords}.");
+                    Report(new NewsEvent
+                    {
+                        Kind = NewsKind.HydrogenBomb, ActorId = bomber.OwnerId,
+                        SubjectId = targetTile.Structure != null && targetTile.Structure.OwnerId != bomber.OwnerId ? targetTile.Structure.OwnerId : -1,
+                        Place = targetTile.Structure?.GetName() ?? targetCoords
+                    });
                 }
 
                 // Engage enemy units: escorts absorb hits first, then bomber
@@ -2208,6 +2321,27 @@ public class Game
         {
             result.DefenderWon = true;
             AwardExperience(defender, attacker);
+        }
+
+        // A fight that cost a unit is news (ENN). The window retracts it if the player
+        // breaks the fight off before the end shown here.
+        if (result.AttackerWon || result.DefenderWon)
+        {
+            Unit winner = result.AttackerWon ? attacker : defender, loser = result.AttackerWon ? defender : attacker;
+            bool wasVeteran = result.AttackerWon ? result.AttackerWasVeteran : result.DefenderWasVeteran;
+            bool wasElite = result.AttackerWon ? result.AttackerWasElite : result.DefenderWasElite;
+            result.News = new NewsEvent
+            {
+                Kind = NewsKind.Battle, ActorId = winner.OwnerId, SubjectId = loser.OwnerId,
+                ActorUnit = winner.GetType().Name, SubjectUnit = loser.GetType().Name,
+                Promotion = winner.IsElite && !wasElite ? "Elite" : winner.IsVeteran && !wasVeteran ? "Veteran" : null
+            };
+            Report(result.News);
+        }
+        else if (attacker.Life <= 0 && defender.Life <= 0)
+        {
+            result.News = new NewsEvent { Kind = NewsKind.Battle, SubjectId = attacker.OwnerId, ActorUnit = defender.GetType().Name, SubjectUnit = attacker.GetType().Name };
+            Report(result.News);
         }
 
         return result;
@@ -2923,8 +3057,33 @@ public class Game
     public static bool IsMotorPoolUnit(Unit unit) =>
         unit is Tank || unit is Artillery || unit is AntiAircraft;
 
+    /// <summary>
+    /// Whether a unit can make a city or base its home from where it stands: it must be on
+    /// or beside one of its owner's. Gives the structure, nearest first.
+    /// </summary>
+    public bool CanSetHome(Unit unit, out Structure home, out string reason)
+    {
+        home = null;
+        reason = null;
+        Player owner = Players.FirstOrDefault(p => p.PlayerId == unit.OwnerId);
+        if (owner == null || unit.Position.X < 0) { reason = "The unit must be on the map."; return false; }
+        home = owner.Structures.Where(s => (s is City || s is Base) && s.StructureId != unit.HomeStructureId
+                                           && Tiles(s.Position, unit.Position) <= 1)
+                    .OrderBy(s => Tiles(s.Position, unit.Position)).FirstOrDefault();
+        if (home == null) reason = "Move onto or beside one of your cities or bases (other than its present home) to rehome there.";
+        return home != null;
+    }
+
+    public bool SetHome(Unit unit)
+    {
+        if (!CanSetHome(unit, out Structure home, out _)) return false;
+        unit.HomeStructureId = home.StructureId;
+        return true;
+    }
+
     private void DeliverRehomeUnit(Unit unit, Structure dest, Player player)
     {
+        unit.HomeStructureId = dest.StructureId;   // its new home keeps it from now on (Upkeep)
         // Stored units are off-map at (-1,-1), same as production/park/land. A stored
         // unit with a real position looks deployable to the AI and the Next-Unit cycle.
         var stored = new TilePosition(-1, -1);

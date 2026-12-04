@@ -1097,6 +1097,11 @@ namespace EmpireGame
 
                 // Add starting units around the base
                 PlaceStartingUnits(i, startPos, rand);
+
+                // The starting city is their home: it keeps 3 armies and a machine for
+                // nothing (Upkeep), which is exactly the force a player starts with
+                foreach (Unit starter in game.Players[i].Units)
+                    starter.HomeStructureId = cityStructure.StructureId;
             }
         }
 
@@ -2554,6 +2559,164 @@ namespace EmpireGame
             RefreshBombSight();
         }
 
+        // ───────────────────────── Enterprise News Network ─────────────────────────
+
+        // Headlines waiting their turn on the ticker. The bar is shown only while there is
+        // one to read: it drops in, each headline crosses once, and it goes away again.
+        private readonly Queue<string> _newsQueue = new Queue<string>();
+        private bool _newsPlaying;
+        private const double NewsPixelsPerSecond = 150;
+
+        /// <summary>
+        /// Collects what has happened since last time, has the news desk write it up, logs
+        /// each headline and starts the ticker. Called wherever the engine's own messages
+        /// are drained, and after a fight of the player's own.
+        /// </summary>
+        private void ShowNews()
+        {
+            if (game == null) return;
+            game.GatherNews(0);
+            foreach (string headline in NewsDesk.Compose(game, 0))
+            {
+                _newsQueue.Enqueue(headline);
+                AddMessage($"📻 {headline}", MessageType.Info);
+            }
+            if (!_newsPlaying) PlayNextHeadline();
+        }
+
+        private void PlayNextHeadline()
+        {
+            var slide = TimeSpan.FromMilliseconds(220);
+            if (_newsQueue.Count == 0)
+            {
+                _newsPlaying = false;
+                if (NewsBar.Visibility != Visibility.Visible) return;
+                var leave = new System.Windows.Media.Animation.DoubleAnimation(0, -NewsBar.Height, slide);
+                leave.Completed += (_, _) => { if (!_newsPlaying) NewsBar.Visibility = Visibility.Collapsed; };
+                NewsBarShift.BeginAnimation(TranslateTransform.YProperty, leave);
+                return;
+            }
+
+            _newsPlaying = true;
+            NewsText.Text = _newsQueue.Dequeue();
+            if (NewsBar.Visibility != Visibility.Visible)
+            {
+                NewsBar.Visibility = Visibility.Visible;
+                NewsBarShift.BeginAnimation(TranslateTransform.YProperty,
+                    new System.Windows.Media.Animation.DoubleAnimation(-NewsBar.Height, 0, slide));
+            }
+            NewsBar.UpdateLayout();
+            NewsText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            double lane = NewsLane.ActualWidth > 0 ? NewsLane.ActualWidth : 900;
+            double length = NewsText.DesiredSize.Width;
+
+            var scroll = new System.Windows.Media.Animation.DoubleAnimation(lane, -length, TimeSpan.FromSeconds((lane + length) / NewsPixelsPerSecond));
+            scroll.Completed += (_, _) => { if (_newsPlaying) PlayNextHeadline(); };
+            NewsText.BeginAnimation(Canvas.LeftProperty, scroll);
+        }
+
+        // A click puts the ticker away, with anything still waiting: it is all in the log
+        private void NewsBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            _newsQueue.Clear();
+            NewsText.BeginAnimation(Canvas.LeftProperty, null);
+            PlayNextHeadline();
+            e.Handled = true;
+        }
+
+        /// <summary>Developer aid for the render-preview switch: the bar with a headline in it, standing still.</summary>
+        internal void ShowNewsStill(string headline)
+        {
+            NewsText.Text = headline;
+            NewsBar.Visibility = Visibility.Visible;
+        }
+
+        // The unit's home and what it costs to keep (Upkeep), with the two things a player
+        // can do about a unit that costs too much: rehome it, or disband it.
+        private void RefreshUpkeepLine(Unit unit)
+        {
+            Player owner = game.Players.FirstOrDefault(p => p.PlayerId == unit.OwnerId);
+            Upkeep.UnitStatus status = owner == null || owner.IsAI ? null : Upkeep.Assess(owner).For(unit);
+            if (status == null)
+            {
+                UpkeepText.Visibility = Visibility.Collapsed;
+                UpkeepActionsPanel.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            string home = status.Home != null ? $"Home: {status.Home.GetName()}" : "No home";
+            string keep = status.Supported ? "kept for nothing" : $"costs {Upkeep.Describe(status.Gold, status.Oil)} a turn";
+            string text = $"{home} \u00b7 {keep}";
+            Brush colour = status.Supported ? (Brush)FindResource("TextMutedBrush") : Brushes.Khaki;
+            if (unit.IsUnpaid)
+            {
+                bool airborne = unit is AirUnit flier && flier.IsInAir;
+                string effect = unit.UnpaidGold || airborne ? "losing 1 life a turn" : "no oil, cannot move";
+                text = $"UNPAID: {effect}\n{text}";
+                colour = Brushes.Salmon;
+            }
+            UpkeepText.Text = text;
+            UpkeepText.Foreground = colour;
+            UpkeepText.Visibility = Visibility.Visible;
+
+            bool canRehome = game.CanSetHome(unit, out Structure offered, out string whyNot);
+            SetHomeButton.Content = canRehome ? $"Home at {offered.GetName()}" : "Set home here";
+            SetHomeButton.IsEnabled = canRehome;
+            SetHomeButton.ToolTip = canRehome
+                ? $"Make {offered.GetName()} this unit's home. A city keeps {Upkeep.CityArmySlots} armies and {Upkeep.CityMechanizedSlots} machine for nothing, a base {Upkeep.BaseArmySlots} armies."
+                : whyNot;
+            System.Windows.Controls.ToolTipService.SetShowOnDisabled(SetHomeButton, true);
+            UpkeepActionsPanel.Visibility = Visibility.Visible;
+        }
+
+        private void SetHomeButton_Click(object sender, RoutedEventArgs e)
+        {
+            Unit unit = selectedUnit;
+            if (unit == null || !IsHumanInputAllowed() || !game.CanSetHome(unit, out Structure home, out _)) return;
+            game.SetHome(unit);
+            bool free = Upkeep.Assess(game.CurrentPlayer).For(unit)?.Supported == true;
+            AddMessage($"{unit.GetName()} is now homed at {home.GetName()}" + (free ? " and is kept for nothing." : ", which has no place free: it still pays."), MessageType.Info);
+            SelectUnit(unit);
+            UpdateResourceDisplay();
+        }
+
+        private void DisbandButton_Click(object sender, RoutedEventArgs e)
+        {
+            Unit unit = selectedUnit;
+            if (unit == null || !IsHumanInputAllowed()) return;
+            if (!MessageDialog.Confirm(this, $"Disband this {unit.GetName()}?\n\nIt is removed for good. Nothing is refunded.", "Disband"))
+                return;
+            string name = unit.GetName();
+            game.DisbandUnit(unit);
+            AddMessage($"{name} disbanded.", MessageType.Warning);
+            SelectUnit(null);
+            game.CurrentPlayer.UpdateVision(game.Map);
+            UpdateResourceDisplay();
+            UpdateNextButton();
+            RenderMap();
+        }
+
+        // What a city or base keeps for nothing, and how many of its homed units pay
+        private void RefreshSupportLine(Structure structure)
+        {
+            Player owner = game.Players.FirstOrDefault(p => p.PlayerId == structure.OwnerId);
+            if (owner == null || owner.IsAI || !(structure is City || structure is Base))
+            {
+                SupportText.Visibility = Visibility.Collapsed;
+                return;
+            }
+            Upkeep.Report report = Upkeep.Assess(owner);
+            report.Used.TryGetValue(structure, out var used);
+            int paying = report.Units.Count(s => s.Home == structure && !s.Supported);
+            int armySlots = structure is City ? Upkeep.CityArmySlots : Upkeep.BaseArmySlots;
+            int machineSlots = structure is City ? Upkeep.CityMechanizedSlots : Upkeep.BaseMechanizedSlots;
+            string keeps = structure.IsUnderFullSiege
+                ? "Under siege: keeps no one"
+                : $"Keeps {used.Armies}/{armySlots} armies" + (machineSlots > 0 ? $", {used.Mechanized}/{machineSlots} machine" : "") + " for nothing";
+            SupportText.Text = paying > 0 ? $"{keeps} \u00b7 {paying} more homed here pay upkeep" : keeps;
+            SupportText.Visibility = Visibility.Visible;
+        }
+
         private void SelectUnit(Unit unit)
         {
             selectedUnit = unit;
@@ -2623,6 +2786,8 @@ namespace EmpireGame
             string held = game.RouteHoldReason(unit);
             RouteHoldText.Text = held ?? "";
             RouteHoldText.Visibility = held != null ? Visibility.Visible : Visibility.Collapsed;
+
+            RefreshUpkeepLine(unit);
 
             // Set unit icon and player color border
             UpdateUnitIcon(unit);
@@ -2909,6 +3074,7 @@ namespace EmpireGame
             else
                 StructureLifeBar.Foreground = System.Windows.Media.Brushes.Red;
             QueueGlyphPass();
+            RefreshSupportLine(structure);
 
             if (structure is Base baseStructure)
             {
@@ -3867,7 +4033,15 @@ namespace EmpireGame
                     popNote = popOk ? $" 👥{popCost}" : $" 👥{popCost}[!]";
                 }
 
-                string costString = $"{name} ({costText}{popNote})";
+                // What it will cost to keep once built here (Upkeep)
+                var keepReport = Upkeep.Assess(player);
+                keepReport.Used.TryGetValue(structure, out var keeping);
+                var (freeArmies, freeMachines) = Upkeep.FreeSlots(structure);
+                bool keptFree = Upkeep.ClassOf(type) == Upkeep.UnitClass.Army ? keeping.Armies < freeArmies : keeping.Mechanized < freeMachines;
+                var (keepGold, keepOil) = Upkeep.CostOf(type);
+                string keepNote = keptFree ? "" : $" \u00b7 upkeep {Upkeep.Describe(keepGold, keepOil)}";
+
+                string costString = $"{name} ({costText}{popNote}){keepNote}";
 
                 if (!canAfford)
                     costString += " [Need Resources]";
@@ -4460,6 +4634,7 @@ namespace EmpireGame
                 CombatWindow combatWindow = new CombatWindow(combatResult, game.Players);
                 combatWindow.Owner = this;
                 bool? result = combatWindow.ShowDialog();
+                Dispatcher.BeginInvoke(new Action(ShowNews), System.Windows.Threading.DispatcherPriority.Background);   // once the outcome below is applied
 
                 if (combatWindow.AttackerRetreated)
                 {
@@ -5758,6 +5933,7 @@ namespace EmpireGame
                 string message = game.ProductionMessages.Dequeue();
                 AddEngineMessage(message);
             }
+            ShowNews();
 
             AddMessage($"=== Turn {game.TurnNumber} begins ===", MessageType.Success);
 
@@ -6612,6 +6788,7 @@ namespace EmpireGame
         {
             Player player = game.CurrentPlayer;
             var income = player.GetResourceIncome(game.Map);
+            Upkeep.Report upkeep = Upkeep.Assess(player);
 
             // Rebuild one chip per registry currency, so adding a resource shows up automatically.
             ResourcePanel.Children.Clear();
@@ -6638,11 +6815,21 @@ namespace EmpireGame
                 string incText = inc > 0
                     ? (inc == Math.Floor(inc) ? $"(+{(int)inc})" : $"(+{inc:0.##})")
                     : "(+0)";
+
+                // What the units no structure keeps take each turn (Upkeep), beside the income
+                double cost = upkeep.Of(rt);
+                bool losing = cost > inc;
+                if (cost > 0)
+                    incText = incText.TrimEnd(')') + $" \u2212{cost:0.##})";
+                string tip = cost > 0
+                    ? $"{def.DisplayName}: {player.GetResource(rt)} in store, +{inc:0.##} income and \u2212{cost:0.##} upkeep a turn"
+                      + (losing ? $". At this rate it runs out in about {(int)Math.Ceiling(player.GetResource(rt) / (cost - inc))} turns." : "")
+                    : $"{def.DisplayName}: stockpile and income per turn";
                 chip.Children.Add(new TextBlock
                 {
                     Text = incText,
                     FontSize = 12,
-                    Foreground = System.Windows.Media.Brushes.LightGreen,
+                    Foreground = losing ? System.Windows.Media.Brushes.Salmon : System.Windows.Media.Brushes.LightGreen,
                     VerticalAlignment = VerticalAlignment.Center
                 });
 
@@ -6655,7 +6842,7 @@ namespace EmpireGame
                     Background = (System.Windows.Media.Brush)FindResource("SurfaceAltBrush"),
                     BorderBrush = (System.Windows.Media.Brush)FindResource("BorderStrongBrush"),
                     BorderThickness = new Thickness(1),
-                    ToolTip = $"{def.DisplayName}: stockpile and income per turn",
+                    ToolTip = tip,
                     VerticalAlignment = VerticalAlignment.Center
                 });
             }
@@ -6774,6 +6961,7 @@ namespace EmpireGame
             // Anything the orders had to say (an aircraft turning back for fuel)
             while (game.ProductionMessages.Count > 0)
                 AddEngineMessage(game.ProductionMessages.Dequeue());
+            ShowNews();
 
             // An aircraft that just landed by order is now in a hangar, off-map — don't
             // leave it selected, or the unit panel's commands act on a unit with no tile.
@@ -7608,6 +7796,36 @@ namespace EmpireGame
                     }
                 }
             }
+            RenderMap();
+        }
+
+        /// <summary>
+        /// Developer aid for the render-preview switch: a player who cannot pay upkeep, with
+        /// an unpaid unit selected, so a still shows the red chips and the UNPAID line.
+        /// </summary>
+        internal void PrepareDeficitPreview()
+        {
+            Player human = game.Players[0];
+            Unit first = human.Units.FirstOrDefault(u => u.Position.X >= 0);
+            if (first == null) return;
+            Unit unpaid = null;
+            for (int i = 0; i < 7; i++)
+            {
+                TilePosition at = game.FindAdjacentEmptyTile(first.Position, first);
+                if (at.X < 0) break;
+                Unit extra = i % 2 == 0 ? new Tank() : new Fighter();
+                extra.UnitId = game.NextUnitId(); extra.OwnerId = 0; extra.Position = at;
+                human.Units.Add(extra);
+                game.Map.GetTile(at).Units.Add(extra);
+                unpaid = extra;
+            }
+            human.Gold = 0; human.Oil = 0;
+            Upkeep.Charge(game, human);
+            AddEngineMessage("⚠ Upkeep cannot be paid: 4 units went without this turn.");
+            ShowNewsStill("ENN reports the Commander has lost a battle to Napoleon. 1 tank lost. Napoleon's army was promoted to Elite.");
+            human.UpdateVision(game.Map);
+            UpdateResourceDisplay();
+            SelectUnit(human.Units.FirstOrDefault(u => u.IsUnpaid) ?? unpaid ?? first);
             RenderMap();
         }
 

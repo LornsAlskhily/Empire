@@ -41,6 +41,7 @@ namespace EmpireGame
             SaveMainWindow(Path.Combine(folder, "window_structure.png"), showStructure: true);
             SaveMainWindow(Path.Combine(folder, "window_unit.png"), showStructure: false);
             SaveMainWindow(Path.Combine(folder, "window_bombsight.png"), showStructure: false, bombSight: true);
+            SaveMainWindow(Path.Combine(folder, "window_deficit.png"), showStructure: false, deficit: true);
 
             report.AppendLine(TimeRenders());
             File.WriteAllText(Path.Combine(folder, "timing.txt"), report.ToString());
@@ -107,7 +108,7 @@ namespace EmpireGame
         // wider than the room it had, which nothing but a look at the form would show.
         private static void SaveStartForm(string path)
         {
-            var window = new StartGameForm();
+            var window = new StartGameForm(new StartChoices(), rememberTo: null);   // the defaults, not the player's own file
             var root = (System.Windows.FrameworkElement)window.Content;
             var size = new System.Windows.Size(window.Width - 16, window.Height - 39);
             root.Measure(size);
@@ -164,11 +165,12 @@ namespace EmpireGame
 
         // The whole main window with a small game in progress, laid out off-screen: the
         // message log with one message of each kind, the resource chips, and an info panel.
-        private static void SaveMainWindow(string path, bool showStructure, bool bombSight = false)
+        private static void SaveMainWindow(string path, bool showStructure, bool bombSight = false, bool deficit = false)
         {
             var settings = new GameSettings { MapSize = 50, NumberOfOpponents = 1, InitialTileSize = bombSight ? 32 : 24, CommanderName = "Commander", Seed = 7 };
             var window = new MainWindow(settings);
             if (bombSight) window.PrepareBombSightPreview(reachForPreview: 8);
+            else if (deficit) window.PrepareDeficitPreview();
             else window.PrepareForPreview(showStructure);
 
             var size = new System.Windows.Size(1600, 1000);

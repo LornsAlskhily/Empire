@@ -137,6 +137,34 @@ is spent at take-off (`AutomaticOrder.HydrogenBomb`; a cancelled run returns it)
 enemy unit a bomb can reach on the tile and does `Game.HydrogenBombDamage` (100) without fail
 (`Game.DropHydrogenBomb`). The AI neither buys nor uses it.
 
+**Upkeep and homes** (`Services/Upkeep.cs`, the one place for the rates and rules; the engine, the window, the
+help screen and the AI read it). Every unit has a home, `Unit.HomeStructureId`: the city or base that built it
+(starting units: the starting city; a conscript: where it was raised; a miner built at a mine: none). This is
+not `AirUnit.HomeBaseId`, which only says which hangar an aircraft is parked in. A city keeps 3 army-type units
+(Army, Spy, Sapper, Miner) and 1 machine for nothing, a base 2 army-type units, a mine none, a structure under
+full siege none; the dearest machine takes the machine place. Everything else pays each turn, straight after
+income (`Upkeep.Charge` in `ProcessTurnMechanics`): army-type 0.5 gold, a machine 1 gold, a heavy one (Bomber,
+Carrier, Battleship, Submarine, satellites) 2; a machine also burns 0.25 oil (heavy 0.5) **only if it takes oil
+to build**, so tanks, guns and patrol boats burn none and a player with no oil well can still move them.
+Fractions are kept as `Player.UpkeepCredit`. A home is looked up among its owner's *current* structures, so a
+captured or destroyed home simply stops supporting; nothing is cleared at the capture sites. When the bill
+cannot be met the cheapest units are paid first; the rest are `UnpaidGold` / `UnpaidOil` for the turn: no gold
+costs 1 life (never the last) and no repairs, no oil means 0 movement (an aircraft in the air loses a life
+instead), and `Player.InDeficit` stops all production. The player is warned one turn ahead. To cut the bill:
+`Game.SetHome` (on or beside a city or base; the Rehome convoy also sets it) or `Game.DisbandUnit`. The AI
+does both on paper at the start of its turn (`Upkeep.AiBalanceBooks`) and will not build what it cannot keep
+(`Upkeep.AiCanSustain`). A save from before homes existed gets them on load (`AssignMissingHomes`).
+
+**Enterprise News Network** (`Services/NewsDesk.cs`). The engine records facts with `Game.Report(NewsEvent)`:
+a fight that cost a unit (end of `CalculateCombat`; the combat window sets `Retracted` when the player breaks
+the fight off), a hydrogen bomb, an aircraft out of fuel. Changes of state are found by `Game.GatherNews`,
+which compares cities and bases, sieges, eliminations and the human's deficit with last time; structures are
+captured in half a dozen places and none of them needs a line. `NewsDesk.Compose` drains the queue, drops what
+the human may not know (other powers' battles; captures, eliminations and hydrogen bombs are world news),
+merges a turn's fights between the same two into one headline, and with no news runs a canned item at most
+every `QuietGap` (8) turns. `MainWindow.ShowNews` logs each headline and plays it on `NewsBar`, which is shown
+only while there is one to read. `Game.News` is a field, not saved.
+
 **Aircraft paths**: `Map.FindPath` returns `Map.StraightLine` for an `AirUnit` with no search, because no tile
 costs an aircraft more than 1 or refuses it. If aircraft are ever given something to avoid, that shortcut has to
 go back to the search.
@@ -200,6 +228,14 @@ AI controller is rebuilt on load, so it must keep nothing between turns that the
 `MainWindow.InstallLoadedGame` is the counterpart of `InitializeGame` for a loaded game. The Start Game form has a
 Load Saved Game button too: it sets `StartGameForm.LoadedGame` and closes as accepted, and `MainWindow.StartFrom`
 (used at start-up and by New Game) installs it instead of generating a map.
+
+**Start form choices** (`Services/StartChoices.cs`): the Start Game dialog opens the way it was left. Starting a
+game writes every choice on it (name, map, opponents and who is in which place, difficulty, resources, starting
+stock, zoom, animation speed) to `start-choices.json` in the save folder, and the form's default constructor
+reads it back. The map seed is not kept, on purpose: remembered, every new game would be the same map. Reading
+never throws; anything missing, damaged or no longer offered leaves the control's own default. A new control on
+the form needs a line in `StartChoices`, `Show` and `CurrentChoices`. Code that must not read or write the
+player's file (the previews, the self-test) uses `new StartGameForm(choices, rememberTo: null)`.
 
 **Sapper building**: Sappers construct Bases and Bridges over multiple turns via `Game.ProcessSapperBuilding()` — check here when changing construction rules. Starting either build puts the sapper on sentry (`Sapper.StartBuildingBase` / `StartBuildingBridge`), so Next Unit passes it by and it wakes if an enemy comes into view; waking does not stop the build, and `ResetBuild` (Cancel Build) wakes it. Because Next Unit no longer reaches it, a click on the map must be able to select a building sapper — do not filter it out of the click selection again.
 

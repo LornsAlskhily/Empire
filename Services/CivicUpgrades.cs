@@ -153,6 +153,7 @@ public static class CivicUpgrades
         if (pos.X == -1) return null;
         if (!SpendPop(s, CostConscript)) return null;
         army.Position = pos;
+        army.HomeStructureId = s.StructureId;
         game.ApplyMilitaryUpgrades(army, p.PlayerId);
         game.Map.GetTile(pos).Units.Add(army);
         p.Units.Add(army);
