@@ -31,11 +31,18 @@
 
     public override char GetSymbol() => 'C';
 
+    /// <summary>
+    /// What the walls add to the defender's roll at full life, before the garrison. It was 75:
+    /// played out over whole games, nothing short of an army several times the size any
+    /// player could keep took a city, and no game ended.
+    /// </summary>
+    public const int WallDefense = 50;
+
     public override int GetDefenseBonus()
     {
         // Barracks and motor-pool units garrison the city, raising its defense.
         // Capped so a stockpiled garrison can't make the city mathematically unkillable.
-        int bonus = 75;
+        int bonus = WallDefense;
         int garrisonCount = Math.Min(Barracks.Count + MotorPool.Count, Structure.MAX_GARRISON_BONUS_UNITS);
         bonus += garrisonCount * 3;
         return bonus;
