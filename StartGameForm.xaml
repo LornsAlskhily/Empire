@@ -367,30 +367,36 @@
             </StackPanel>
         </ScrollViewer>
 
-        <!-- Buttons -->
-        <StackPanel Grid.Row="2" 
-                    Orientation="Horizontal" 
-                    HorizontalAlignment="Center"
-                    Margin="0,20,0,0">
+        <!-- Buttons. Three columns that share the width: as fixed-width buttons in a
+             horizontal StackPanel they came to 510 px in a window with about 440 to give,
+             and the outer two were cut off at the edges. -->
+        <Grid Grid.Row="2" Margin="0,20,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="10"/>
+                <ColumnDefinition Width="1.45*"/>
+                <ColumnDefinition Width="10"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
             <Button x:Name="StartButton"
+                    Grid.Column="0"
                     Content="START GAME"
-                    Width="150"
                     Height="40"
-                    FontSize="16"
+                    Padding="0"
+                    FontSize="13"
                     FontWeight="Bold"
-                    Margin="0,0,10,0"
                     Click="StartButton_Click"
                     Background="#00d4ff"
                     Foreground="Black"
                     BorderThickness="0"
                     Cursor="Hand"/>
             <Button x:Name="LoadSavedButton"
+                    Grid.Column="2"
                     Content="LOAD SAVED GAME"
-                    Width="190"
                     Height="40"
-                    FontSize="16"
+                    Padding="0"
+                    FontSize="13"
                     FontWeight="Bold"
-                    Margin="0,0,10,0"
                     Click="LoadSavedButton_Click"
                     Background="#2B3A52"
                     Foreground="White"
@@ -398,16 +404,17 @@
                     Cursor="Hand"
                     ToolTip="Carry on a game saved earlier instead of starting a new one"/>
             <Button x:Name="CancelButton"
+                    Grid.Column="4"
                     Content="CANCEL"
-                    Width="150"
                     Height="40"
-                    FontSize="16"
+                    Padding="0"
+                    FontSize="13"
                     FontWeight="Bold"
                     Click="CancelButton_Click"
                     Background="#444"
                     Foreground="White"
                     BorderThickness="0"
                     Cursor="Hand"/>
-        </StackPanel>
+        </Grid>
     </Grid>
 </Window>

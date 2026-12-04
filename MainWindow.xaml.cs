@@ -1602,40 +1602,102 @@ namespace EmpireGame
             e.Handled = true;   // the wheel zooms; it no longer scrolls the map vertically
         }
 
+        // Dragging the map. The middle button pans from the moment it goes down. The left
+        // button pans once the pointer has moved DragThreshold pixels with it held; released
+        // before that, it is an ordinary click. That is why a left click acts when the
+        // button comes UP (HandleMapLeftClick): acting on the way down, the start of every
+        // drag would also have selected, moved or attacked whatever was under the pointer.
+        private const double DragThreshold = 6;
         private bool _panning;
+        private MouseButton _panButton;
         private Point _panStart;
         private double _panStartX, _panStartY;
+        private bool _leftDownOnMap;
+        private int _leftClickCount;
+
+        private bool IsOnMap(object source) =>
+            source is System.Windows.Media.Visual visual && (ReferenceEquals(visual, MapCanvas) || visual.IsDescendantOf(MapCanvas));
+
+        private void BeginPan(MouseButton button)
+        {
+            _panning = true;
+            _panButton = button;
+            MapScrollViewer.CaptureMouse();
+            MapScrollViewer.Cursor = Cursors.ScrollAll;
+            HideAttackOdds();
+            HideTileHint();
+        }
+
+        private void EndPan()
+        {
+            _panning = false;
+            _leftDownOnMap = false;
+            MapScrollViewer.ReleaseMouseCapture();
+            MapScrollViewer.Cursor = null;
+        }
 
         private void MapScrollViewer_PreviewMouseDown(object sender, MouseButtonEventArgs e)
         {
-            if (e.ChangedButton != MouseButton.Middle)
+            if (_panning)
                 return;
-            _panning = true;
-            _panStart = e.GetPosition(MapScrollViewer);
-            _panStartX = MapScrollViewer.HorizontalOffset;
-            _panStartY = MapScrollViewer.VerticalOffset;
-            MapScrollViewer.CaptureMouse();
-            MapScrollViewer.Cursor = Cursors.ScrollAll;
-            e.Handled = true;
+            if (e.ChangedButton == MouseButton.Middle)
+            {
+                _panStart = e.GetPosition(MapScrollViewer);
+                _panStartX = MapScrollViewer.HorizontalOffset;
+                _panStartY = MapScrollViewer.VerticalOffset;
+                BeginPan(MouseButton.Middle);
+                e.Handled = true;
+            }
+            else if (e.ChangedButton == MouseButton.Left && IsOnMap(e.OriginalSource))   // not the scroll bars
+            {
+                _leftDownOnMap = true;
+                _leftClickCount = e.ClickCount;
+                _panStart = e.GetPosition(MapScrollViewer);
+                _panStartX = MapScrollViewer.HorizontalOffset;
+                _panStartY = MapScrollViewer.VerticalOffset;
+            }
         }
 
         private void MapScrollViewer_PreviewMouseMove(object sender, MouseEventArgs e)
         {
+            Point now = e.GetPosition(MapScrollViewer);
+
+            if (_leftDownOnMap && !_panning)
+            {
+                if (e.LeftButton != MouseButtonState.Pressed) { _leftDownOnMap = false; return; }   // released somewhere we did not see
+                if (Math.Abs(now.X - _panStart.X) < DragThreshold && Math.Abs(now.Y - _panStart.Y) < DragThreshold)
+                    return;
+                BeginPan(MouseButton.Left);
+            }
             if (!_panning)
                 return;
-            Point now = e.GetPosition(MapScrollViewer);
+
+            // The button came up while another window had the mouse
+            if ((_panButton == MouseButton.Left ? e.LeftButton : e.MiddleButton) != MouseButtonState.Pressed)
+            {
+                EndPan();
+                return;
+            }
             MapScrollViewer.ScrollToHorizontalOffset(_panStartX - (now.X - _panStart.X));
             MapScrollViewer.ScrollToVerticalOffset(_panStartY - (now.Y - _panStart.Y));
         }
 
         private void MapScrollViewer_PreviewMouseUp(object sender, MouseButtonEventArgs e)
         {
-            if (!_panning || e.ChangedButton != MouseButton.Middle)
+            if (_panning)
+            {
+                if (e.ChangedButton != _panButton)
+                    return;
+                EndPan();
+                e.Handled = true;   // the end of a drag is not a click
                 return;
-            _panning = false;
-            MapScrollViewer.ReleaseMouseCapture();
-            MapScrollViewer.Cursor = null;
-            e.Handled = true;
+            }
+            if (e.ChangedButton == MouseButton.Left && _leftDownOnMap)
+            {
+                _leftDownOnMap = false;
+                if (IsOnMap(e.OriginalSource))
+                    HandleMapLeftClick(e.GetPosition(MapCanvas), _leftClickCount);
+            }
         }
 
         private void ScrollMapByTiles(int dx, int dy)
@@ -1771,13 +1833,15 @@ namespace EmpireGame
             }
         }
 
-        private void MapCanvas_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        // A left click on the map, acted on when the button is released without a drag
+        // (see MapScrollViewer_PreviewMouseUp). clickCount is that of the press: 2 for the
+        // second press of a double-click.
+        private void HandleMapLeftClick(Point clickPos, int clickCount)
         {
             HideAttackOdds();
             if (game.HasSurrendered || !IsHumanInputAllowed())
                 return;
 
-            Point clickPos = e.GetPosition(MapCanvas);
             TilePosition tilePos = new TilePosition((int)(clickPos.X / TILE_SIZE), (int)(clickPos.Y / TILE_SIZE));
 
             if (!game.Map.IsValidPosition(tilePos))
@@ -1788,7 +1852,7 @@ namespace EmpireGame
                 HandleBomberTargetSelection(tilePos);
                 RefreshBombSight();
                 // A double-click on a valid target chooses it and launches
-                if (e.ClickCount == 2 && StartBombingRunButton.IsEnabled && _pendingBombTarget.HasValue && _pendingBombTarget.Value.Equals(tilePos))
+                if (clickCount == 2 && StartBombingRunButton.IsEnabled && _pendingBombTarget.HasValue && _pendingBombTarget.Value.Equals(tilePos))
                     StartBombingRunButton_Click(this, new RoutedEventArgs());
                 return;
             }
