@@ -70,9 +70,9 @@
         return minDistance == int.MaxValue ? -1 : minDistance;
     }
     
-    public Structure GetNearestBase(Map map, Player player)
+    public Structure? GetNearestBase(Map map, Player player)
     {
-        Structure nearestBase = null;
+        Structure? nearestBase = null;
         int minDistance = int.MaxValue;
         
         foreach (var structure in player.Structures)
