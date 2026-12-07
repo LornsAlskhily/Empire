@@ -1,44 +1,81 @@
-# Empire Remastered
+# Empire 2026
 
-Empire Remastered is a modern reimagining of the classic DOS strategy game Empire. It keeps the slow, thoughtful pacing and the importance of every unit while updating the interface to be clean, readable, and easy to control with a mouse. The world map is large, fog of war matters, scouting is meaningful, and surviving long enough to earn veteran status still feels like a story in itself.
+![Empire 2026 splash screen](docs/screenshots/splash.png)
 
-The goal of this project is not to reinvent the game, but to present it in a way that matches the memory of how it felt to play. The intent is clarity. The rules are visible, the outcomes are explainable, and the strategy emerges from the map rather than from hidden systems.
+A modern reimagining of Walter Bright's 1970s strategy classic *Empire*, written in C# and WPF. You start with
+one city on a large, unexplored map and build armies, navies and air forces to take the world from up to seven
+AI rivals. The pace is slow and thoughtful, every unit matters, and the rules are on show: odds are shown
+before you attack, and every outcome can be explained.
 
-## Gameplay Overview
+**Contributors are welcome.** See [CONTRIBUTING.md](CONTRIBUTING.md) and the issues labelled
+[`good first issue`](https://github.com/joealessi/Empire/labels/good%20first%20issue) and
+[`help wanted`](https://github.com/joealessi/Empire/labels/help%20wanted).
 
-You begin with a single foothold somewhere on a large and mostly unexplored map. Cities and bases produce units over time. Armies and tanks advance across land. Ships push outward along coastlines and sea lanes. Air units scout, strike, defend, and sometimes run out of fuel at the worst possible moment.
+## Screenshots
 
-Bombers are built as two-plane flights and commit to full mission plans when launched. Fighters can escort them, but only as far as their fuel takes them, unless a tanker is assigned to the mission. Anti-aircraft units provide protection around cities and bases. Artillery supports land operations from behind the lines. Spies move quietly across enemy territory while appearing to them as one of their own units, revealed only when discovered or engaged.
+| | |
+|---|---|
+| ![New game setup](docs/screenshots/new-game.png) | ![Combat](docs/screenshots/combat.png) |
+| ![Planning a bombing mission](docs/screenshots/bombing-mission.png) | |
 
-Every choice is a tradeoff. Every unit is an investment of time and attention. The game rewards planning and patience more than speed.
+## What's in it
 
-## Technology and Structure
+- **Land, sea, air and space**: armies, tanks, artillery, anti-aircraft, spies, sappers and miners; destroyers,
+  submarines (which dive, run out of air and hide from all but sonar), battleships, carriers, transports and
+  patrol boats; fighters, bombers and tankers on fuel; and orbiting, geosynchronous and anti-satellite
+  satellites.
+- **Fog of war** with line of sight, where mountains block the view, and spies that look like an ordinary army
+  to the enemy.
+- **An economy**: gold, steel, oil and uranium from mines that pay only while a supply line reaches them.
+  Upkeep for every unit beyond what its home city or base supports. A market priced by scarcity.
+- **Sieges, civic upgrades and the hydrogen bomb**: surround a city to cut its income, spend a city's people on
+  Industry, Fortify, Housing, a Market and more.
+- **Bombing missions** with fighter escorts and tankers, a bomb sight that quotes the odds, and a warning before
+  a mission the bomber cannot return from.
+- **Veterans and elites**: units that win fights gain experience and get better.
+- **AI opponents** with six personalities (Balanced, Aggressive, Defensive, Buildup, Naval, Aerial) and four
+  difficulty levels.
+- **ENN, the Enterprise News Network**: a news ticker that reports the war, with commentators who have
+  opinions about it.
+- Seeded map generation (five map types), save and load, and click-and-drag map panning with a minimap.
 
-The game is written in C# using WPF. The visual layout is simple: a large interactive map view and a side control panel that updates based on what you have selected. The rules engine is deterministic so outcomes can be reasoned about and tested. The user interface and the core game logic are intentionally separated so that unit behavior, combat resolution, and turn processing can evolve without rewriting the display layer.
+## Requirements
 
-## Current Status
+- Windows: the game uses WPF.
+- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).
 
-Core systems defined:
-- Unit classes
-- Structures and production mechanics
-- Veterancy and survival rules
-- Movement and mission assignment
+## Build and run
 
-In progress:
-- Map rendering and camera controls
-- Pathfinding (A*)
-- Combat resolution
-- AI behavior
-- Save and load support
+```powershell
+git clone https://github.com/joealessi/Empire.git
+cd Empire
+dotnet run
+```
 
-## Running the Project
+Or open `Empire.sln` in Visual Studio 2022 and press F5. A clean build shows about 300 nullable-reference
+warnings; they were there before you, and only errors and new warnings matter.
 
-Clone the repository and open the solution in Visual Studio or Rider. Restore NuGet packages if prompted. Build and run. The project targets .NET 6 or later.
+## Developer tools
 
-## Contributing
+The game has no test framework. Instead, `Empire.exe` has switches that run without opening the game. Each
+one writes its output to the folder you give it:
 
-If you want to contribute, the most helpful areas are pathfinding, UI refinement, and AI planning. If you remember something specific from the original Empire that should be preserved, feel free to open an issue or discussion. Clarity and simplicity remain the design priorities.
+| Switch | What it does |
+|---|---|
+| `--self-test <folder>` | Checks hundreds of engine rules on small hand-built maps. Exits with 0 only if every check passes. |
+| `--render-preview <folder>` | Saves still pictures of the map, the windows and the icons, so you can check drawing changes without playing. |
+| `--playthrough <folder>` | Plays seven whole games with no window and audits the game state after every turn. |
+| `--measure-starts <folder>` | Measures how far apart players start across many generated maps. |
+
+```powershell
+dotnet build
+.\bin\Debug\net8.0-windows\Empire.exe --self-test "$env:TEMP\empire-selftest"
+```
+
+[CLAUDE.md](CLAUDE.md) is the architecture guide. It explains where each rule lives and why it is built the
+way it is. Read the section on the code you are changing before you change it.
 
 ## License
 
-MIT License.
+[GNU Affero General Public License v3.0](LICENSE.txt). You may use, change and share the game, provided that
+anything you distribute or offer over a network is released under the same license.
