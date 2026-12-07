@@ -62,6 +62,7 @@ namespace EmpireGame
             Section("ENN commentators", NewsCommentatorsSpeak);
             Section("Steel, oil and the market", SteelOilAndTheMarket);
             Section("The Start form remembers its choices", StartFormRemembers);
+            Section("The title board", TitleBoardLooksLikeTheGame);
             Section("Aircraft fly in a straight line", AirPaths);
             Section("Experience, veterans and elites", ExperienceRules);
             Section("Supply lines through a tile", SupplyLineInfoOnTiles);
@@ -1946,6 +1947,34 @@ namespace EmpireGame
             var myTank = Place(game, new Tank(), 0, 27, 6);
             while (theirs.Life > 0) game.AttackStructure(myTank, theirs);
             Check(game.ProductionMessages.Count == 0, "a computer player's city falling says nothing to the human by this route");
+        }
+
+
+        private static void TitleBoardLooksLikeTheGame()
+        {
+            string Terrain(Game g) => string.Join("", Enumerable.Range(0, g.Map.Width * g.Map.Height)
+                .Select(i => (int)g.Map.GetTile(new TilePosition(i % g.Map.Width, i / g.Map.Width)).Terrain));
+            for (int seed = 1; seed <= 6; seed++)
+            {
+                Game board = TitleBoard.Build(seed);
+                var tiles = Enumerable.Range(0, board.Map.Width * board.Map.Height)
+                    .Select(i => board.Map.GetTile(new TilePosition(i % board.Map.Width, i / board.Map.Width))).ToList();
+                double water = tiles.Count(t => t.Terrain == TerrainType.Ocean || t.Terrain == TerrainType.CoastalWater) / (double)tiles.Count;
+                int kinds = tiles.Select(t => t.Terrain).Distinct().Count();
+                int cities = board.Players.Sum(p => p.Structures.Count(s => s is City));
+                int units = board.Players.Sum(p => p.Units.Count);
+                bool allInView = tiles.All(t => board.Players[0].FogOfWar.TryGetValue(t.Position, out VisibilityLevel v) && v == VisibilityLevel.Visible);
+                bool unitsWhereTheyMay = board.Players.SelectMany(p => p.Units).All(u => board.Map.GetTile(u.Position).CanUnitEnter(u) && board.Map.GetTile(u.Position).Units.Contains(u));
+                Check(water > 0.1 && water < 0.75 && kinds >= 5 && cities >= 3 && units >= 8 && allInView && unitsWhereTheyMay,
+                    $"title board {seed}: {water:P0} water, {kinds} kinds of ground, {cities} cities, {units} units, all in view and on ground they may stand on");
+            }
+            Check(Terrain(TitleBoard.Build(42)) == Terrain(TitleBoard.Build(42)) && Terrain(TitleBoard.Build(42)) != Terrain(TitleBoard.Build(43)),
+                "the same seed gives the same board, another seed another");
+
+            var picture = TitleBoard.Draw(7);
+            Check(picture.PixelWidth == TitleBoard.Width * TitleBoard.TileSize && picture.PixelHeight == TitleBoard.Height * TitleBoard.TileSize && picture.IsFrozen,
+                $"drawn by the game's renderer to {picture.PixelWidth}x{picture.PixelHeight}, and frozen so the splash and the form can share it");
+            Check(TitleBoard.Picture != null && ReferenceEquals(TitleBoard.Picture, TitleBoard.Picture), "it is drawn once a run and kept");
         }
 
         private static void BuildingSapperStandsSentry()

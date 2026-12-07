@@ -30,6 +30,16 @@ namespace EmpireGame
             choicesPath = rememberTo;
             InitializeComponent();
 
+            // The board behind the settings, and a size that fits the screen: the form is
+            // large, and a small laptop screen is not
+            BoardBrush.ImageSource = TitleBoard.Picture;
+            Rect room = SystemParameters.WorkArea;
+            if (room.Width > 0 && room.Height > 0)
+            {
+                Width = Math.Min(Width, room.Width - 16);
+                Height = Math.Min(Height, room.Height - 16);
+            }
+
             // Store references to AI personality combo boxes
             aiPersonalityComboBoxes.Add(AI1PersonalityCombo);
             aiPersonalityComboBoxes.Add(AI2PersonalityCombo);
@@ -276,16 +286,12 @@ namespace EmpireGame
         {
             int numberOfOpponents = OpponentsCombo.SelectedIndex + 1;
 
+            // The whole row, label and list: hiding only the list left "Opponent 7:" and the
+            // rest on screen with nothing beside them
             for (int i = 0; i < aiPersonalityComboBoxes.Count; i++)
             {
-                if (i < numberOfOpponents)
-                {
-                    aiPersonalityComboBoxes[i].Visibility = Visibility.Visible;
-                }
-                else
-                {
-                    aiPersonalityComboBoxes[i].Visibility = Visibility.Collapsed;
-                }
+                var row = (FrameworkElement)aiPersonalityComboBoxes[i].Parent;
+                row.Visibility = i < numberOfOpponents ? Visibility.Visible : Visibility.Collapsed;
             }
         }
 

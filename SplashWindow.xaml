@@ -1,0 +1,70 @@
+<Window x:Class="EmpireGame.SplashWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Empire 2026"
+        Width="820" Height="480"
+        WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True" Background="Transparent"
+        WindowStartupLocation="CenterScreen" ShowInTaskbar="False" Topmost="True"
+        Cursor="Hand" Opacity="0">
+    <Border CornerRadius="10" ClipToBounds="True" BorderBrush="#88FFB454" BorderThickness="1">
+        <Grid>
+            <!-- The board: a made-up stretch of the game world, drawn by the game's own renderer (TitleBoard) -->
+            <Border CornerRadius="10">
+                <Border.Background>
+                    <ImageBrush x:Name="BoardBrush" Stretch="UniformToFill" AlignmentX="Center" AlignmentY="Center"/>
+                </Border.Background>
+            </Border>
+
+            <!-- Dark at the edges and through the middle, so the title reads over any terrain -->
+            <Border CornerRadius="10">
+                <Border.Background>
+                    <RadialGradientBrush GradientOrigin="0.5,0.5" Center="0.5,0.5" RadiusX="0.75" RadiusY="0.8">
+                        <GradientStop Color="#B00A0F1A" Offset="0"/>
+                        <GradientStop Color="#700A0F1A" Offset="0.55"/>
+                        <GradientStop Color="#E00A0F1A" Offset="1"/>
+                    </RadialGradientBrush>
+                </Border.Background>
+            </Border>
+
+            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                <TextBlock x:Name="TitleText" Text="EMPIRE 2026" FontSize="78" FontWeight="Black" HorizontalAlignment="Center">
+                    <TextBlock.Foreground>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop Color="#FFE58A" Offset="0"/>
+                            <GradientStop Color="#FFB454" Offset="0.55"/>
+                            <GradientStop Color="#E07B22" Offset="1"/>
+                        </LinearGradientBrush>
+                    </TextBlock.Foreground>
+                    <TextBlock.Effect>
+                        <DropShadowEffect Color="#000000" BlurRadius="18" ShadowDepth="3" Opacity="0.85"/>
+                    </TextBlock.Effect>
+                    <TextBlock.RenderTransform>
+                        <ScaleTransform x:Name="TitleScale" ScaleX="1" ScaleY="1"/>
+                    </TextBlock.RenderTransform>
+                    <TextBlock.RenderTransformOrigin>0.5,0.5</TextBlock.RenderTransformOrigin>
+                </TextBlock>
+
+                <Border Height="2" Width="360" Margin="0,6,0,10">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                            <GradientStop Color="#00FFD43B" Offset="0"/>
+                            <GradientStop Color="#FFFFB454" Offset="0.5"/>
+                            <GradientStop Color="#00FFA94D" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Border.Background>
+                </Border>
+
+                <TextBlock Text="J. Alessi" FontSize="20" FontWeight="SemiBold" Foreground="#F0F4FA" HorizontalAlignment="Center">
+                    <TextBlock.Effect><DropShadowEffect Color="Black" BlurRadius="8" ShadowDepth="1" Opacity="0.9"/></TextBlock.Effect>
+                </TextBlock>
+                <TextBlock Text="A reimagining of Walter Bright's 1970s strategy classic" FontSize="14" FontStyle="Italic"
+                           Foreground="#C8D3E2" HorizontalAlignment="Center" Margin="0,6,0,0">
+                    <TextBlock.Effect><DropShadowEffect Color="Black" BlurRadius="8" ShadowDepth="1" Opacity="0.9"/></TextBlock.Effect>
+                </TextBlock>
+            </StackPanel>
+
+            <TextBlock x:Name="HintText" Text="Click or press any key to continue" FontSize="12" Foreground="#99C8D3E2"
+                       HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,18"/>
+        </Grid>
+    </Border>
+</Window>
