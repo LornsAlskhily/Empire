@@ -11,7 +11,7 @@ dotnet run
 
 Output: `bin\Debug\net8.0-windows\Empire.exe`. No external dependencies beyond the .NET 8.0 SDK. Can also be opened and run from Visual Studio 2022 (F5). There is no automated test suite — changes are verified by building and playing.
 
-A clean build reports roughly 300 warnings, almost all nullable-reference (CS86xx); they are pre-existing, so judge a change by errors and by new warnings in the files touched. `README.md` is out of date on the target framework and the "in progress" list — trust this file and the code. All code is in the `EmpireGame` namespace (`EmpireGame.Services` for some services), not `Empire`.
+A clean build reports roughly 300 warnings, almost all nullable-reference (CS86xx); they are pre-existing, so judge a change by errors and by new warnings in the files touched. `README.md` and `CONTRIBUTING.md` are the public face for new contributors (screenshots in `docs/screenshots`, taken from `--render-preview`); keep their feature list and developer switches in step with this file. All code is in the `EmpireGame` namespace (`EmpireGame.Services` for some services), not `Empire`.
 
 ## Architecture Overview
 
@@ -59,8 +59,6 @@ The AI ferries through `AIController.HandleFerrying`: it numbers the land masses
 **Checking map drawing without playing:** `bin\Debug\net8.0-windows\Empire.exe --render-preview <folder>` (`Services/RenderPreview.cs`, dispatched from `App.OnStartup`) renders a hand-made sample map with every terrain, a coast, a bridge, all fog levels and a sample of units at 16, 32 and 64 px, writes PNGs plus `timing.txt` (20 full renders of a 100×100 map) a still of the combat window (`combat_window.png`), the icon sheet (`icons.png`) and two stills of the whole main window with a sample log and an info panel open (`window_structure.png`, `window_unit.png`; these start a real small game through `MainWindow`'s internal preview constructor). Stills show layout only, never animation. It exits without showing a window. Add new map features to that sample so they can be inspected the same way. The main window is opened from `App.OnStartup`, not `StartupUri`, so this switch can run without it.
 
 **"Deterministic" means no hidden rules, not reproducible runs.** Every `Random` in the project (combat, AI, map setup) is unseeded and created at its point of use, so a game cannot be replayed from a seed. Verifying a combat or AI change means reasoning about the formula or playing several rounds, not comparing two runs.
-
-**Save and load are not implemented** — the toolbar buttons show a "not yet implemented" dialog, and nothing in the model layer is serializable by design yet.
 
 ## Key Domain Models
 
