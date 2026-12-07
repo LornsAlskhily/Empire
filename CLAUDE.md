@@ -290,6 +290,19 @@ AI controller is rebuilt on load, so it must keep nothing between turns that the
 Load Saved Game button too: it sets `StartGameForm.LoadedGame` and closes as accepted, and `MainWindow.StartFrom`
 (used at start-up and by New Game) installs it instead of generating a map.
 
+**Start-up screens.** `App.OnStartup` shows `SplashWindow` (about 2.6 s, a click or key skips it) once, at launch
+only: not for New Game and not for the developer switches, which return before it. The splash is the first
+window WPF sees, so the app runs with `ShutdownMode.OnExplicitShutdown` only while the splash is up, then puts the
+normal mode back and clears `Application.MainWindow` (which WPF had set to the splash). Without the explicit mode
+the app ends when the splash closes; holding it any longer risks a process left running with no window. The splash and the Start Game form are drawn over `TitleBoard.Picture`: a made-up 48x30 stretch of map with
+cities and units, built as a throwaway `Game` and drawn by the real `MapRenderer`, once a run. It does not borrow
+the map generator, which lives in `MainWindow`: a second `MainWindow` would confuse `App.OnStartup`'s check of
+`Windows`. If the board cannot be drawn, `Picture` is null and both screens fall back to a plain background. The
+Start form is 1180x760, cut down to the screen's work area, with the settings on a card in two columns. Its fields
+are spaced by `Margin`, not a style (a style on a `TextBox` or `ComboBox` replaces the theme's dark one), and its
+labels take a keyed style, not an implicit `TextBlock` one (which would also reach the opponent lists and undo
+the grey of a personality already taken). The opponent rows are hidden whole, label and list.
+
 **Start form choices** (`Services/StartChoices.cs`): the Start Game dialog opens the way it was left. Starting a
 game writes every choice on it (name, map, opponents and who is in which place, difficulty, resources, starting
 stock, zoom, animation speed) to `start-choices.json` in the save folder, and the form's default constructor

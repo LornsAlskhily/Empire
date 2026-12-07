@@ -37,7 +37,9 @@ namespace EmpireGame
 
             SaveCombatWindow(Path.Combine(folder, "combat_window.png"));
             SaveIconSheet(Path.Combine(folder, "icons.png"));
-            SaveStartForm(Path.Combine(folder, "start_form.png"));
+            SaveStartForm(Path.Combine(folder, "start_form.png"), new StartChoices());
+            SaveStartForm(Path.Combine(folder, "start_form_7.png"), new StartChoices { Opponents = 7 });   // the tallest it gets
+            SaveSplash(Path.Combine(folder, "splash.png"));
             SaveMarketWindow(Path.Combine(folder, "market_window.png"));
             SaveMainWindow(Path.Combine(folder, "window_structure.png"), showStructure: true);
             SaveMainWindow(Path.Combine(folder, "window_unit.png"), showStructure: false);
@@ -104,6 +106,22 @@ namespace EmpireGame
             File.WriteAllText(Path.Combine(folder, "starts.txt"), report.ToString());
         }
 
+        // The splash screen, fully faded in
+        private static void SaveSplash(string path)
+        {
+            var window = new SplashWindow();
+            window.ShowStill();
+            var root = (System.Windows.FrameworkElement)window.Content;
+            var size = new System.Windows.Size(window.Width, window.Height);
+            root.Measure(size);
+            root.Arrange(new System.Windows.Rect(size));
+            root.UpdateLayout();
+            var target = new RenderTargetBitmap((int)size.Width, (int)size.Height, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+            target.Render(root);
+            Save(target, path);
+            window.Close();
+        }
+
         // The market window for a player with a mixed stockpile and one automatic rule set
         private static void SaveMarketWindow(string path)
         {
@@ -138,9 +156,9 @@ namespace EmpireGame
         // The Start Game dialog laid out off-screen at the size of its client area: the
         // window is 500 wide, and the frame takes about 16 of that. Its button row was once
         // wider than the room it had, which nothing but a look at the form would show.
-        private static void SaveStartForm(string path)
+        private static void SaveStartForm(string path, StartChoices choices)
         {
-            var window = new StartGameForm(new StartChoices(), rememberTo: null);   // the defaults, not the player's own file
+            var window = new StartGameForm(choices, rememberTo: null);   // given choices, never the player's own file
             var root = (System.Windows.FrameworkElement)window.Content;
             var size = new System.Windows.Size(window.Width - 16, window.Height - 39);
             root.Measure(size);

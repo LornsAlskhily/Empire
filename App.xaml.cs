@@ -46,13 +46,30 @@ namespace Empire
 
             base.OnStartup(e);
 
+            // The splash is the first window WPF sees, and with the default shutdown mode
+            // the app would end the moment it closed, before the game window exists. So the
+            // app is told to stay up for just that moment, and the normal rule is put back
+            // as soon as the splash has gone: kept any longer, a failure while the game
+            // window was being made could leave Empire.exe running with no window.
+            ShutdownMode previous = ShutdownMode;
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            try { new EmpireGame.SplashWindow().ShowDialog(); }   // closes itself after a moment, or on a click or key
+            catch (System.Exception) { /* no splash, then: the game still opens */ }
+            ShutdownMode = previous;
+            // WPF made the splash the application's main window, and it is closed now. With
+            // none, WPF takes the next window made, the game's, before the Start form.
+            MainWindow = null;
+
             // The main window is opened here rather than through StartupUri in App.xaml so
             // the preview switch above can run without it.
             var window = new EmpireGame.MainWindow();
             // Cancelling the start form closes the window from inside its constructor;
             // a closed window cannot be shown, so just leave.
             if (Windows.OfType<EmpireGame.MainWindow>().Any())
+            {
+                MainWindow = window;
                 window.Show();
+            }
             else
                 Shutdown();
         }
